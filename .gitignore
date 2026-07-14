@@ -1,0 +1,14 @@
+# secrets & local config
+config.json
+token.txt
+
+# runtime data
+data/*.json
+!data/.gitkeep
+
+# node
+node_modules/
+
+# os junk
+.DS_Store
+Thumbs.db

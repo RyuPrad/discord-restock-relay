@@ -1,0 +1,29 @@
+{
+  "//": "Copy this file to config.json and fill in your values. NEVER share config.json or your token.",
+
+  "//token": "Your Discord USER token (the account that can read the source channels). Keep it secret.",
+  "token": "PASTE_YOUR_USER_TOKEN_HERE",
+
+  "//webhookUrl": "Webhook URL from your friends' server (Channel Settings → Integrations → Webhooks → New Webhook → Copy URL).",
+  "webhookUrl": "https://discord.com/api/webhooks/XXXXXXXXX/YYYYYYYYYYY",
+
+  "//channels": "Source channel IDs to watch, mapped to a friendly label used in the relayed message.",
+  "channels": {
+    "1373855048190394428": "Pokemon Center CA",
+    "1373557427966050304": "Costco",
+    "1373557474375897101": "GameStop",
+    "1373557386475733032": "Walmart",
+    "1445831682900099155": "Pokemon Center Info",
+    "1499129729372913947": "Pokemon Center US",
+    "1467211929637486694": "Pokemon Center Scraper"
+  },
+
+  "//inStockOnly": "If true, skip messages that look like out-of-stock / sold-out alerts.",
+  "inStockOnly": true,
+
+  "//dedupSeconds": "Skip the same product link if it was already relayed within this many seconds.",
+  "dedupSeconds": 3600,
+
+  "//brand": "Shown at the top of each relayed alert.",
+  "brand": "Restock Relay"
+}
