@@ -95,9 +95,7 @@ function looksOutOfStock(embed, content) {
  * }|null}  null = nothing to relay (no link, or empty)
  */
 export function parseMessage(msg) {
-  if (!msg || msg.author?.bot === false && !msg.author?.bot) {
-    // allow bot messages through; only drop if it's clearly a human and has no embed/link
-  }
+  if (!msg) return null;
 
   const embeds = Array.isArray(msg.embeds) ? msg.embeds : [];
   const content = msg.content || "";
