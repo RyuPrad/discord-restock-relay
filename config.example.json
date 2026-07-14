@@ -21,7 +21,7 @@
   "//inStockOnly": "If true, skip messages that look like out-of-stock / sold-out alerts.",
   "inStockOnly": true,
 
-  "//dedupSeconds": "Skip the same product link if it was already relayed within this many seconds.",
+  "//dedup": "Skip the same product link if it was already relayed within this many seconds.",
   "dedupSeconds": 3600,
 
   "//brand": "Shown at the top of each relayed alert.",

@@ -15,7 +15,7 @@ const GATEWAY_URL = "wss://gateway.discord.gg/?v=10&encoding=json";
 
 // Opcodes (Discord gateway)
 const OP = {
-  DISPATCH: 0, // server → us: dispatch events
+  DISPATCH: 0, // server → us: events
   HEARTBEAT: 1, // bidirectional
   IDENTIFY: 2, // us → server
   RESUME: 3, // us → server
@@ -47,6 +47,8 @@ export function connectGateway({ token }) {
   let heartbeatTimer = null;
   let ackReceived = true; // gate: don't double-send heartbeats
   let closedByUs = false;
+  let stopped = false;
+  let reconnectTimer = null;
   let attempt = 0;
 
   function clearHeartbeat() {
@@ -70,12 +72,14 @@ export function connectGateway({ token }) {
   }
 
   function reconnect(reason) {
+    if (stopped) return;
     bus.emit("drop", reason);
     teardown(4000, "reconnecting");
     attempt += 1;
     const delay = backoffMs();
     console.log(`[gateway] reconnecting in ${Math.round(delay)}ms (attempt ${attempt + 1})`);
-    setTimeout(open, delay);
+    clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(open, delay);
   }
 
   function send(payload) {
@@ -194,6 +198,7 @@ export function connectGateway({ token }) {
   function onClose(code, reasonBuf) {
     clearHeartbeat();
     const reason = reasonBuf?.toString() || "(no reason)";
+    closedByUs = closedByUs; // keep flag from teardown
     console.warn(`[gateway] closed: code=${code} reason=${reason}`);
 
     // 4004 = auth failed — do NOT reconnect in a loop.
@@ -216,6 +221,7 @@ export function connectGateway({ token }) {
   }
 
   function open() {
+    if (stopped) return;
     const url = resumeUrl || GATEWAY_URL;
     console.log(`[gateway] opening socket to ${url.replace(/token=.*/, "")}`);
     ws = new WebSocket(url);
@@ -236,7 +242,10 @@ export function connectGateway({ token }) {
 
   // Return both the event bus and a handle to close cleanly.
   bus.shutdown = () => {
+    stopped = true;
     closedByUs = true;
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
     teardown(1000, "shutdown");
   };
   return bus;

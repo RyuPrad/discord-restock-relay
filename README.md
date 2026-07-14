@@ -28,6 +28,29 @@ You accept the risk by running it.
 
 ## Setup (Windows)
 
+### Desktop app (recommended)
+
+The project now includes a Windows desktop control panel. After dependencies are installed, launch it during development with:
+
+```bash
+npm run desktop
+```
+
+To build normal double-clickable Windows apps:
+
+```bash
+npm run dist:win
+```
+
+The finished files are placed in `dist/`:
+
+- `Restock Relay Setup ... .exe` installs the app and creates Desktop/Start Menu shortcuts.
+- `Restock Relay ... .exe` is the portable version and can be opened directly without installation.
+
+The desktop app stores its private settings in your Windows application-data folder rather than inside the project directory.
+
+### Command-line setup
+
 ### 1. Install Node.js
 Download the LTS installer from <https://nodejs.org> and install it (just click Next through the defaults). Verify it works:
 ```bash
@@ -101,7 +124,7 @@ Leave the window open. When a restock drops in any of the 7 channels, it'll appe
 You didn't fill in `config.json`. Re-read step 5.
 
 **`gateway closed: code=4004`**
-Wrong token. Re-grab it from DevTools — tokens can expire.
+Wrong token. Re-grab it from DevTools — tokens expire.
 
 **`gateway closed: code=4014`**
 Shouldn't happen (we only request message intents, which user accounts have by default). If it does, Discord changed something — tell me.

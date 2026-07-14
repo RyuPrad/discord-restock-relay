@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Restock Relay</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header>
+        <div>
+          <p class="eyebrow">DESKTOP CONTROL PANEL</p>
+          <h1>Restock Relay</h1>
+          <p class="subtitle">Watch selected Discord channels and forward fresh restock alerts to your webhook.</p>
+        </div>
+        <div id="statusPill" class="status stopped"><span></span><strong>Stopped</strong></div>
+      </header>
+
+      <section class="card settings">
+        <div class="section-title">
+          <div><h2>Connection settings</h2><p>Saved only on this computer.</p></div>
+          <button id="openFolder" class="button ghost" type="button">Open settings folder</button>
+        </div>
+
+        <label>
+          <span>Discord user token</span>
+          <div class="input-row">
+            <input id="token" type="password" autocomplete="off" placeholder="Paste token" />
+            <button id="toggleToken" class="button ghost compact" type="button">Show</button>
+          </div>
+        </label>
+
+        <label>
+          <span>Destination webhook URL</span>
+          <input id="webhookUrl" type="password" autocomplete="off" placeholder="https://discord.com/api/webhooks/..." />
+        </label>
+
+        <div class="grid-two">
+          <label><span>Display name</span><input id="brand" type="text" placeholder="Restock Relay" /></label>
+          <label><span>Duplicate window (seconds)</span><input id="dedupSeconds" type="number" min="0" step="1" /></label>
+        </div>
+
+        <label>
+          <span>Channels</span>
+          <textarea id="channels" rows="7" spellcheck="false" placeholder="123456789012345678 | GPU Restocks&#10;987654321098765432 | Console Alerts"></textarea>
+          <small>One per line: channel ID, then an optional label separated by <code>|</code>.</small>
+        </label>
+
+        <label class="check-row">
+          <input id="inStockOnly" type="checkbox" />
+          <span><strong>In-stock alerts only</strong><small>Skip sold-out, unavailable, and coming-soon messages.</small></span>
+        </label>
+
+        <div id="message" class="message" hidden></div>
+
+        <div class="actions">
+          <button id="save" class="button secondary" type="button">Save settings</button>
+          <button id="start" class="button primary" type="button">Start relay</button>
+          <button id="stop" class="button danger" type="button" disabled>Stop relay</button>
+        </div>
+      </section>
+
+      <section class="card logs-card">
+        <div class="section-title">
+          <div><h2>Activity</h2><p>Live connection and forwarding logs.</p></div>
+          <button id="clearLogs" class="button ghost" type="button">Clear</button>
+        </div>
+        <div id="logs" class="logs" role="log" aria-live="polite"><div class="empty">No activity yet.</div></div>
+      </section>
+
+      <p class="warning">Discord user-account automation can violate Discord's Terms of Service. Use at your own risk and keep your token private.</p>
+    </main>
+    <script src="app.js"></script>
+  </body>
+</html>

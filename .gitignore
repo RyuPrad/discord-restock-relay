@@ -12,3 +12,5 @@ node_modules/
 # os junk
 .DS_Store
 Thumbs.db
+dist/
+data/seen.json

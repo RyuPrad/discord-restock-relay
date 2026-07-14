@@ -54,6 +54,8 @@ function scheduleFlush() {
  * @param {number} windowSeconds  how long a URL is considered "seen"
  */
 export async function initDedup(windowSeconds = 3600) {
+  seen.clear();
+  dirty = false;
   ttlMs = windowSeconds * 1000;
   await load();
 }

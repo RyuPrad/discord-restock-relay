@@ -3,14 +3,47 @@
   "version": "1.0.0",
   "description": "Read-only relay: watches a set of Discord channels and forwards restock alerts to a webhook.",
   "type": "module",
-  "main": "src/index.js",
+  "main": "desktop/main.js",
   "scripts": {
-    "start": "node src/index.js"
+    "start": "node src/index.js",
+    "desktop": "electron .",
+    "dist:win": "electron-builder --win nsis portable"
   },
   "dependencies": {
     "ws": "^8.18.0"
   },
+  "devDependencies": {
+    "electron": "^35.1.5",
+    "electron-builder": "^26.0.12"
+  },
   "engines": {
     "node": ">=18"
+  },
+  "build": {
+    "appId": "com.ryupradana.restockrelay",
+    "productName": "Restock Relay",
+    "asar": true,
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "desktop/**/*",
+      "src/**/*",
+      "config.example.json",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Restock Relay"
+    }
   }
 }
