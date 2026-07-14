@@ -7,6 +7,7 @@
   "scripts": {
     "start": "node src/index.js",
     "desktop": "electron .",
+    "test": "node --test",
     "dist:win": "electron-builder --win nsis portable"
   },
   "dependencies": {

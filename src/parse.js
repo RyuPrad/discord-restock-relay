@@ -2,15 +2,15 @@
  * parse.js — turn a raw MESSAGE_CREATE payload from a watched channel
  * into a normalized alert, or null if the message isn't worth relaying.
  *
- * The source channels are posted by the "Product Notifier" app, which uses
- * rich embeds:
+ * Source channels commonly use rich embeds:
  *   embed.title        → product name (hyperlinked, embed.url holds the target)
  *   embed.url          → product page link
  *   embed.fields[]     → { name, value } pairs: Price, SKU, Stock, etc.
  *   embed.description  → freeform text (sometimes holds the link)
  *
- * Non-embed messages (plain text, user chatter) are ignored unless they
- * contain an obvious URL, in which case we relay the bare URL.
+ * Non-embed messages are ignored unless they contain an obvious URL. Discord
+ * link buttons are also supported because some alert bots expose the target
+ * only through a message component.
  */
 
 const OOS_PATTERNS = [
@@ -31,6 +31,27 @@ function firstUrl(text) {
   if (!text) return null;
   const m = String(text).match(/https?:\/\/[^\s<>"']+/i);
   return m ? m[0] : null;
+}
+
+function firstFieldUrl(fields) {
+  if (!Array.isArray(fields)) return null;
+  for (const field of fields) {
+    const url = firstUrl(field?.value);
+    if (url) return url;
+  }
+  return null;
+}
+
+function firstComponentUrl(components) {
+  if (!Array.isArray(components)) return null;
+  for (const component of components) {
+    if (typeof component?.url === "string" && /^https?:\/\//i.test(component.url)) {
+      return component.url;
+    }
+    const nested = firstComponentUrl(component?.components);
+    if (nested) return nested;
+  }
+  return null;
 }
 
 /**
@@ -82,8 +103,13 @@ export function parseMessage(msg) {
   const embeds = Array.isArray(msg.embeds) ? msg.embeds : [];
   const content = msg.content || "";
 
-  // Prefer the first embed with a URL or title link.
-  const embed = embeds.find((e) => e?.url || e?.title) || embeds[0];
+  // Prefer an embed that contains a usable product/article URL.
+  const embed = embeds.find((e) => (
+    e?.url
+    || firstUrl(e?.description)
+    || firstUrl(e?.title)
+    || firstFieldUrl(e?.fields)
+  )) || embeds.find((e) => e?.title) || embeds[0];
 
   let url = null;
   let title = "Restock Alert";
@@ -92,16 +118,19 @@ export function parseMessage(msg) {
   let stock = null;
 
   if (embed) {
-    url = embed.url || firstUrl(embed.description) || firstUrl(embed.title);
+    url = embed.url
+      || firstUrl(embed.description)
+      || firstUrl(embed.title)
+      || firstFieldUrl(embed.fields);
     title = (embed.title || title).replace(/\[.*?\]\(.*?\)/g, "").trim() || title;
     price = fieldValue(embed.fields, "price");
     sku = fieldValue(embed.fields, "sku");
     stock = fieldValue(embed.fields, "stock") || fieldValue(embed.fields, "status");
   }
 
-  // Fallback: plain message with a bare URL and no embed.
+  // Fallback: plain message URL, then a Discord link button.
   if (!url) {
-    url = firstUrl(content);
+    url = firstUrl(content) || firstComponentUrl(msg.components);
     if (!url) return null; // nothing to relay
   }
 

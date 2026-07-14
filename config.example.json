@@ -15,7 +15,8 @@
     "1373557386475733032": "Walmart",
     "1445831682900099155": "Pokemon Center Info",
     "1499129729372913947": "Pokemon Center US",
-    "1467211929637486694": "Pokemon Center Scraper"
+    "1467211929637486694": "Pokemon Center Scraper",
+    "1477529952986337342": "startups (test only)"
   },
 
   "//inStockOnly": "If true, skip messages that look like out-of-stock / sold-out alerts.",
