@@ -2,12 +2,12 @@
  * parse.js — turn a raw MESSAGE_CREATE payload from a watched channel
  * into a normalized alert, or null if the message isn't worth relaying.
  *
- * The source channels are posted by the "Product Notifier" app, which uses
- * rich embeds:
- *   embed.title        → product name (hyperlinked, embed.url holds the target)
+ * The source channels are commonly posted by restock/RSS apps using embeds:
+ *   embed.title        → product name
  *   embed.url          → product page link
  *   embed.fields[]     → { name, value } pairs: Price, SKU, Stock, etc.
  *   embed.description  → freeform text (sometimes holds the link)
+ *   components[]       → action rows/buttons (link buttons can hold the URL)
  *
  * Non-embed messages (plain text, user chatter) are ignored unless they
  * contain an obvious URL, in which case we relay the bare URL.
@@ -31,6 +31,26 @@ function firstUrl(text) {
   if (!text) return null;
   const m = String(text).match(/https?:\/\/[^\s<>"']+/i);
   return m ? m[0] : null;
+}
+
+/**
+ * Find the first URL exposed by a Discord message component, including
+ * link buttons nested inside action rows.
+ * @param {object[]|undefined} components
+ * @returns {string|null}
+ */
+function firstComponentUrl(components) {
+  if (!Array.isArray(components)) return null;
+
+  for (const component of components) {
+    const direct = firstUrl(component?.url);
+    if (direct) return direct;
+
+    const nested = firstComponentUrl(component?.components);
+    if (nested) return nested;
+  }
+
+  return null;
 }
 
 /**
@@ -98,6 +118,9 @@ export function parseMessage(msg) {
     sku = fieldValue(embed.fields, "sku");
     stock = fieldValue(embed.fields, "stock") || fieldValue(embed.fields, "status");
   }
+
+  // RSS/notification apps sometimes put the destination only in a link button.
+  if (!url) url = firstComponentUrl(msg.components);
 
   // Fallback: plain message with a bare URL and no embed.
   if (!url) {
