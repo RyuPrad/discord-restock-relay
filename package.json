@@ -6,9 +6,9 @@
   "main": "desktop/main.js",
   "scripts": {
     "start": "node src/index.js",
-    "desktop": "electron .",
+    "desktop": "node node_modules/electron/cli.js .",
     "test": "node --test",
-    "dist:win": "electron-builder --win nsis portable"
+    "dist:win": "node node_modules/electron-builder/cli.js --win nsis portable"
   },
   "dependencies": {
     "ws": "^8.18.0"
