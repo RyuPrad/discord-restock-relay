@@ -1,7 +1,7 @@
 import { connectGateway } from "./gateway.js";
 import { parseMessage } from "./parse.js";
 import { initDedup, isDuplicate, flushNow } from "./dedup.js";
-import { postAlert } from "./webhook.js";
+import { postSourceMessage } from "./webhook.js";
 
 export function cleanConfig(input = {}) {
   const clean = {};
@@ -50,26 +50,40 @@ export async function startRelay(input, logger = console) {
   const gateway = connectGateway({ token: cfg.token });
   let stopped = false;
 
-  async function handleAlert(channelId, msg) {
-    const alert = parseMessage(msg);
-    if (!alert) return;
-
-    if (cfg.inStockOnly && alert.outOfStock) {
-      logger.log(`[relay] skip (OOS): ${alert.title}`);
-      return;
-    }
-
-    if (isDuplicate(alert.url)) {
-      logger.log(`[relay] skip (dup): ${alert.title}`);
-      return;
-    }
-
+  async function handleMessage(channelId, msg) {
     const source = cfg.channels[channelId] || "Unknown channel";
-    logger.log(`[relay] forward → ${source}: ${alert.title} (${alert.url})`);
+    const author = msg.author?.global_name || msg.author?.username || "Unknown author";
+    logger.log(`[relay] received ← ${source} from ${author}`);
+
+    // Avoid an accidental relay loop if the destination webhook channel is
+    // also selected as a watched source channel.
+    if (msg.webhook_id) {
+      logger.log(`[relay] skip (webhook message): ${source}`);
+      return;
+    }
+
+    const alert = parseMessage(msg);
+    if (alert) {
+      if (cfg.inStockOnly && alert.outOfStock) {
+        logger.log(`[relay] skip (OOS): ${alert.title}`);
+        return;
+      }
+
+      if (isDuplicate(alert.url)) {
+        logger.log(`[relay] skip (dup): ${alert.title}`);
+        return;
+      }
+
+      logger.log(`[relay] forward → ${source}: ${alert.title} (${alert.url})`);
+    } else {
+      // A watched channel is a mirror source, so plain text and other visible
+      // messages should still be forwarded even when they are not recognized
+      // as product/restock alerts.
+      logger.log(`[relay] forward → ${source}: plain message`);
+    }
 
     try {
-      await postAlert(cfg.webhookUrl, {
-        ...alert,
+      await postSourceMessage(cfg.webhookUrl, msg, {
         source,
         brand: cfg.brand || "Restock Relay",
       });
@@ -81,7 +95,7 @@ export async function startRelay(input, logger = console) {
   gateway.on("ready", () => logger.log("[relay] connected — listening for restock alerts"));
   gateway.on("message", (msg) => {
     if (stopped || !watchedIds.has(msg.channel_id)) return;
-    handleAlert(msg.channel_id, msg).catch((err) => logger.error(`[relay] handler error: ${err.message}`));
+    handleMessage(msg.channel_id, msg).catch((err) => logger.error(`[relay] handler error: ${err.message}`));
   });
   gateway.on("drop", (reason) => logger.warn(`[relay] gateway dropped: ${reason}`));
   gateway.on("error", (err) => logger.error(`[relay] gateway error: ${err.message}`));

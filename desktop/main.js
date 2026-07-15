@@ -4,7 +4,17 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startRelay, validateConfig } from "../src/relay.js";
-import { verifyToken, listGuilds, listChannels, createWebhook, listWebhooks } from "../src/discord-api.js";
+import { parseMessage } from "../src/parse.js";
+import { postSourceMessage } from "../src/webhook.js";
+import {
+  verifyToken,
+  listGuilds,
+  listWebhookGuilds,
+  listChannels,
+  createWebhook,
+  listWebhooks,
+  listRecentMessages,
+} from "../src/discord-api.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 let windowRef = null;
@@ -200,6 +210,15 @@ ipcMain.handle("webhook:list-guilds", async (_event, token) => {
   }
 });
 
+ipcMain.handle("webhook:list-eligible-guilds", async (_event, token) => {
+  try {
+    const guilds = await listWebhookGuilds(token);
+    return { ok: true, guilds };
+  } catch (err) {
+    return { ok: false, reason: err.message };
+  }
+});
+
 ipcMain.handle("webhook:list-channels", async (_event, token, guildId) => {
   try {
     const channels = await listChannels(token, guildId);
@@ -223,6 +242,64 @@ ipcMain.handle("webhook:list-existing", async (_event, token, channelId) => {
   try {
     const webhooks = await listWebhooks(token, channelId);
     return { ok: true, webhooks };
+  } catch (err) {
+    return { ok: false, reason: err.message };
+  }
+});
+
+// ── Relay test helpers ─────────────────────────────────────────────
+// Reads recent source-channel messages and lets the user replay one through
+// the configured webhook. This bypasses deduplication and never posts as the
+// Discord user account.
+const recentTestMessages = new Map();
+
+ipcMain.handle("test:list-messages", async (_event, token, channelId, limit = 25) => {
+  if (!token || !channelId) return { ok: false, reason: "Token and channel are required." };
+  try {
+    const messages = await listRecentMessages(token, channelId, limit);
+    for (const message of messages) {
+      recentTestMessages.set(`${channelId}:${message.id}`, message);
+    }
+    const parsed = messages.map((message) => {
+      const alert = parseMessage(message);
+      if (!alert) return null;
+      return {
+        id: message.id,
+        title: alert.title,
+        url: alert.url,
+        outOfStock: alert.outOfStock,
+        timestamp: message.timestamp || null,
+        author: message.author?.global_name || message.author?.username || "Unknown",
+      };
+    }).filter(Boolean);
+    return { ok: true, messages: parsed };
+  } catch (err) {
+    return { ok: false, reason: err.message };
+  }
+});
+
+ipcMain.handle("test:replay-message", async (_event, config, channelId, messageId) => {
+  try {
+    const { config: clean, errors } = validateConfig(config);
+    if (errors.length) return { ok: false, reason: errors.join("\n") };
+    if (!channelId || !messageId) return { ok: false, reason: "Choose a channel and message first." };
+
+    const message = recentTestMessages.get(`${channelId}:${messageId}`);
+    if (!message) {
+      return { ok: false, reason: "That message is no longer cached. Load recent alerts again and retry." };
+    }
+    const alert = parseMessage(message);
+    if (!alert) return { ok: false, reason: "That message does not contain a relayable link or embed." };
+
+    const source = clean.channels[channelId] || `Channel ${channelId.slice(-4)}`;
+    await postSourceMessage(clean.webhookUrl, message, {
+      source,
+      brand: clean.brand || "Restock Relay",
+      test: true,
+    });
+
+    logger().log(`[test] replayed previous alert from ${source}: ${alert.title}`);
+    return { ok: true, alert: { title: alert.title, url: alert.url } };
   } catch (err) {
     return { ok: false, reason: err.message };
   }

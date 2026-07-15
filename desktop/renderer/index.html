@@ -25,27 +25,42 @@
 
         <label>
           <span>Discord user token</span>
-          <div class="input-row">
-            <input id="token" type="password" autocomplete="off" placeholder="Paste token" />
+          <div class="input-row token-row">
+            <input id="token" type="password" autocomplete="off" placeholder="Paste token or click Login" />
+            <button id="loginDiscord" class="button accent compact" type="button">Login</button>
             <button id="toggleToken" class="button ghost compact" type="button">Show</button>
           </div>
+          <div id="tokenStatus" class="token-status" hidden></div>
         </label>
 
         <label>
           <span>Destination webhook URL</span>
-          <input id="webhookUrl" type="password" autocomplete="off" placeholder="https://discord.com/api/webhooks/..." />
+          <div class="input-row webhook-row">
+            <input id="webhookUrl" type="password" autocomplete="off" placeholder="https://discord.com/api/webhooks/..." />
+            <button id="setupWebhook" class="button accent compact" type="button">Setup</button>
+          </div>
         </label>
 
         <div class="grid-two">
-          <label><span>Display name</span><input id="brand" type="text" placeholder="Restock Relay" /></label>
+          <label><span>Destination sender</span><input id="brand" type="text" placeholder="Restock Relay" /></label>
           <label><span>Duplicate window (seconds)</span><input id="dedupSeconds" type="number" min="0" step="1" /></label>
         </div>
 
-        <label>
-          <span>Channels</span>
-          <textarea id="channels" rows="7" spellcheck="false" placeholder="123456789012345678 | GPU Restocks&#10;987654321098765432 | Console Alerts"></textarea>
-          <small>One per line: channel ID, then an optional label separated by <code>|</code>.</small>
-        </label>
+        <div class="channels-setting">
+          <div class="field-heading">
+            <div>
+              <span>Watched channels</span>
+              <small>Select channels from servers your Discord account can access.</small>
+            </div>
+            <button id="manageChannels" class="button accent compact" type="button">Choose channels</button>
+          </div>
+          <div id="channelSummary" class="channel-summary"></div>
+          <details class="manual-channels">
+            <summary>Advanced: enter channel IDs manually</summary>
+            <textarea id="channels" rows="5" spellcheck="false" placeholder="123456789012345678 | GPU Restocks&#10;987654321098765432 | Console Alerts"></textarea>
+            <small>One per line: channel ID, then an optional label separated by <code>|</code>.</small>
+          </details>
+        </div>
 
         <label class="check-row">
           <input id="inStockOnly" type="checkbox" />
@@ -55,6 +70,7 @@
         <div id="message" class="message" hidden></div>
 
         <div class="actions">
+          <button id="testRelay" class="button accent" type="button">Test previous alert</button>
           <button id="save" class="button secondary" type="button">Save settings</button>
           <button id="start" class="button primary" type="button">Start relay</button>
           <button id="stop" class="button danger" type="button" disabled>Stop relay</button>
@@ -71,6 +87,111 @@
 
       <p class="warning">Discord user-account automation can violate Discord's Terms of Service. Use at your own risk and keep your token private.</p>
     </main>
+
+    <!-- Webhook setup modal -->
+    <div id="webhookModal" class="modal-overlay" hidden>
+      <div class="modal">
+        <div class="modal-head">
+          <div class="modal-title-row">
+            <h2>Set up webhook</h2>
+            <button id="webhookHelp" class="help-button" type="button" aria-label="Which servers are valid?" aria-expanded="false">?</button>
+          </div>
+          <button id="webhookClose" class="button ghost compact" type="button">✕</button>
+        </div>
+        <p class="modal-intro" id="webhookIntro">Pick where alerts should be posted. Only eligible servers are listed.</p>
+
+        <div id="webhookHelpPanel" class="help-panel" hidden>
+          <strong>Which servers are valid?</strong>
+          <p>A server is listed when you own it, have Administrator, or have the Manage Webhooks permission.</p>
+          <p>You must also be able to view the destination text or announcement channel. An existing webhook URL can still be pasted manually.</p>
+        </div>
+
+        <div id="webhookStep1" class="modal-step">
+          <label><span>Pick a server</span>
+            <select id="guildSelect"><option value="">Loading servers…</option></select>
+            <small id="eligibleGuildCount"></small>
+          </label>
+        </div>
+
+        <div id="webhookStep2" class="modal-step" hidden>
+          <label><span>Pick a channel</span>
+            <select id="channelSelect"><option value="">Select a channel…</option></select>
+          </label>
+          <div class="modal-actions">
+            <button id="webhookCreateBtn" class="button primary" type="button" disabled>Create webhook</button>
+            <button id="webhookBack" class="button secondary" type="button">Back</button>
+          </div>
+        </div>
+
+        <div id="webhookResult" class="modal-step" hidden></div>
+      </div>
+    </div>
+
+    <!-- Recent-message relay test modal -->
+    <div id="testModal" class="modal-overlay" hidden>
+      <div class="modal test-modal">
+        <div class="modal-head">
+          <h2>Test a previous alert</h2>
+          <button id="testClose" class="button ghost compact" type="button">✕</button>
+        </div>
+        <p class="modal-intro">Choose a watched channel, load its recent relayable messages, then replay one to your destination webhook. Test alerts are clearly labeled.</p>
+
+        <label><span>Source channel</span>
+          <select id="testChannelSelect"></select>
+        </label>
+
+        <div class="test-toolbar">
+          <button id="testLoadBtn" class="button secondary" type="button">Load recent alerts</button>
+          <span id="testCount" class="test-count"></span>
+        </div>
+
+        <div id="testMessages" class="test-messages">
+          <div class="empty">Choose a channel and load recent alerts.</div>
+        </div>
+
+        <div class="modal-actions">
+          <button id="testSendBtn" class="button primary" type="button" disabled>Send selected test</button>
+          <button id="testCancel" class="button secondary" type="button">Cancel</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Watched-channel picker modal -->
+    <div id="channelModal" class="modal-overlay" hidden>
+      <div class="modal channel-modal">
+        <div class="modal-head">
+          <h2>Choose watched channels</h2>
+          <button id="channelClose" class="button ghost compact" type="button">✕</button>
+        </div>
+        <p class="modal-intro">Pick a server and text channel, then add it to the relay. You can watch channels from multiple servers.</p>
+
+        <div class="grid-two picker-grid">
+          <label><span>Server</span>
+            <select id="watchGuildSelect"><option value="">Loading servers…</option></select>
+          </label>
+          <label><span>Channel</span>
+            <select id="watchChannelSelect" disabled><option value="">Select a server first…</option></select>
+          </label>
+        </div>
+
+        <div class="channel-add-row">
+          <label><span>Display label</span>
+            <input id="watchChannelLabel" type="text" placeholder="Channel name" />
+          </label>
+          <button id="addWatchChannel" class="button primary" type="button" disabled>Add channel</button>
+        </div>
+
+        <div class="selected-heading">
+          <strong>Selected channels</strong>
+          <span id="selectedChannelCount"></span>
+        </div>
+        <div id="watchChannelList" class="watch-channel-list"></div>
+
+        <div class="modal-actions">
+          <button id="channelDone" class="button primary" type="button">Done</button>
+        </div>
+      </div>
+    </div>
     <script src="app.js"></script>
   </body>
 </html>

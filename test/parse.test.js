@@ -54,3 +54,31 @@ test("parses a URL exposed only by a Discord View button", () => {
 test("ignores messages without any URL", () => {
   assert.equal(parseMessage({ content: "hello", embeds: [], components: [] }), null);
 });
+
+test("parses Discord Components V2 text and link buttons", () => {
+  const result = parseMessage({
+    content: "",
+    embeds: [],
+    components: [
+      {
+        type: 17,
+        accent_color: 5814783,
+        components: [
+          {
+            type: 10,
+            content: "**Show HN: Example RSS reader**\nArticle URL: https://example.com/article\n\nPoints: 4",
+          },
+          {
+            type: 1,
+            components: [
+              { type: 2, style: 5, label: "View", url: "https://example.com/article" },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+
+  assert.equal(result.title, "Show HN: Example RSS reader");
+  assert.equal(result.url, "https://example.com/article");
+});

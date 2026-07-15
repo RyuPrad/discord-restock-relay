@@ -10,9 +10,12 @@ contextBridge.exposeInMainWorld("relayApp", {
   loginDiscord: () => ipcRenderer.invoke("auth:login"),
   verifyToken: (token) => ipcRenderer.invoke("auth:verify", token),
   listGuilds: (token) => ipcRenderer.invoke("webhook:list-guilds", token),
+  listWebhookGuilds: (token) => ipcRenderer.invoke("webhook:list-eligible-guilds", token),
   listChannels: (token, guildId) => ipcRenderer.invoke("webhook:list-channels", token, guildId),
   createWebhook: (token, channelId, name) => ipcRenderer.invoke("webhook:create", token, channelId, name),
   listExistingWebhooks: (token, channelId) => ipcRenderer.invoke("webhook:list-existing", token, channelId),
+  listTestMessages: (token, channelId, limit) => ipcRenderer.invoke("test:list-messages", token, channelId, limit),
+  replayTestMessage: (config, channelId, messageId) => ipcRenderer.invoke("test:replay-message", config, channelId, messageId),
   onLog: (callback) => ipcRenderer.on("relay:log", (_event, entry) => callback(entry)),
   onStatus: (callback) => ipcRenderer.on("relay:status", (_event, status) => callback(status)),
 });

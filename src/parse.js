@@ -54,6 +54,19 @@ function firstComponentUrl(components) {
   return null;
 }
 
+function componentText(components) {
+  if (!Array.isArray(components)) return "";
+  const parts = [];
+  for (const component of components) {
+    if (component?.type === 10 && typeof component.content === "string") {
+      parts.push(component.content);
+    }
+    const nested = componentText(component?.components);
+    if (nested) parts.push(nested);
+  }
+  return parts.join("\n").trim();
+}
+
 /**
  * Pull a field value out of an embed's fields array by fuzzy name match.
  * @param {{name:string,value:string}[]} fields
@@ -96,12 +109,28 @@ function looksOutOfStock(embed, content) {
  * }|null}  null = nothing to relay (no link, or empty)
  */
 export function parseMessage(msg) {
+  // Forwarded messages and some Discord message variants keep the visible
+  // content inside a snapshot/reference rather than on the top-level object.
+  const snapshot = Array.isArray(msg?.message_snapshots)
+    ? msg.message_snapshots.find((item) => item?.message)?.message
+    : null;
+  const visible = [msg, snapshot, msg?.referenced_message].find((item) => (
+    item
+    && (
+      item.content
+      || item.embeds?.length
+      || item.components?.length
+      || item.attachments?.length
+    )
+  )) || msg;
+
+  msg = visible;
   if (!msg || msg.author?.bot === false && !msg.author?.bot) {
     // allow bot messages through; only drop if it's clearly a human and has no embed/link
   }
 
   const embeds = Array.isArray(msg.embeds) ? msg.embeds : [];
-  const content = msg.content || "";
+  const content = msg.content || componentText(msg.components);
 
   // Prefer an embed that contains a usable product/article URL.
   const embed = embeds.find((e) => (
@@ -136,8 +165,13 @@ export function parseMessage(msg) {
 
   // If we still don't have a title, try to craft one from content around the URL.
   if ((!embed || title === "Restock Alert") && content) {
-    const around = content.replace(url, "").trim();
-    if (around.length > 0 && around.length <= 120) title = around;
+    const firstLine = content.split(/\r?\n/).find((line) => line.trim()) || "";
+    const cleaned = firstLine
+      .replace(/https?:\/\/\S+/g, "")
+      .replace(/^\*\*(.*?)\*\*$/, "$1")
+      .replace(/^#+\s*/, "")
+      .trim();
+    if (cleaned) title = cleaned.slice(0, 120);
   }
 
   const outOfStock = looksOutOfStock(embed, content);

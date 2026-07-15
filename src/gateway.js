@@ -29,6 +29,15 @@ const OP = {
 const BACKOFF_BASE = 1000;
 const BACKOFF_MAX = 120000;
 
+// Gateway intent bits needed to receive guild channel messages and their
+// visible content. The previous implementation only requested bit 15, which
+// is MESSAGE_CONTENT, but omitted GUILD_MESSAGES (bit 9).
+const INTENTS = {
+  GUILDS: 1 << 0,
+  GUILD_MESSAGES: 1 << 9,
+  MESSAGE_CONTENT: 1 << 15,
+};
+
 /**
  * @param {{ token: string }} opts
  * @returns {EventEmitter} emits:
@@ -108,7 +117,7 @@ export function connectGateway({ token }) {
       op: OP.IDENTIFY,
       d: {
         token,
-        intents: (1 << 15), // GUILD_MESSAGES (1<<15) — all we need to read channel messages
+        intents: INTENTS.GUILDS | INTENTS.GUILD_MESSAGES | INTENTS.MESSAGE_CONTENT,
         properties: {
           os: "windows",
           browser: "Chrome",

@@ -116,7 +116,7 @@ Leave the window open. When a restock drops in any of the 7 channels, it'll appe
 | `channels` | Map of channel ID → friendly label (shown in the alert). |
 | `inStockOnly` | `true` = skip "out of stock" / "sold out" alerts. |
 | `dedupSeconds` | Don't re-relay the same URL within this window (default 3600 = 1 hour). |
-| `brand` | Name shown as the webhook sender. |
+| `brand` | Editable destination sender name. A fixed attribution suffix is appended in the webhook output. |
 
 ## Troubleshooting
 

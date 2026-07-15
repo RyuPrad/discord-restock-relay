@@ -25,6 +25,6 @@
   "//dedup": "Skip the same product link if it was already relayed within this many seconds.",
   "dedupSeconds": 3600,
 
-  "//brand": "Shown at the top of each relayed alert.",
+  "//brand": "Editable destination sender name. The required output suffix is added automatically.",
   "brand": "Restock Relay"
 }

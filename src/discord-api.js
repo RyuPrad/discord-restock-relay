@@ -9,6 +9,8 @@
  */
 
 const API_BASE = "https://discord.com/api/v10";
+const PERMISSION_ADMINISTRATOR = 1n << 3n;
+const PERMISSION_MANAGE_WEBHOOKS = 1n << 29n;
 
 /**
  * Verify a Discord user token by calling /users/@me.
@@ -95,6 +97,34 @@ export async function listGuilds(token) {
 }
 
 /**
+ * List only servers where Discord reports that the account can manage
+ * webhooks. Owners are always eligible; otherwise Administrator or
+ * Manage Webhooks must be present in the account's server permissions.
+ */
+export async function listWebhookGuilds(token) {
+  const data = await apiCall(token, "/users/@me/guilds");
+  return (data || [])
+    .filter((guild) => {
+      if (guild.owner) return true;
+      try {
+        const permissions = BigInt(guild.permissions || "0");
+        return Boolean(
+          permissions & PERMISSION_ADMINISTRATOR
+          || permissions & PERMISSION_MANAGE_WEBHOOKS
+        );
+      } catch {
+        return false;
+      }
+    })
+    .map((guild) => ({
+      id: guild.id,
+      name: guild.name,
+      icon: guild.icon,
+      owner: Boolean(guild.owner),
+    }));
+}
+
+/**
  * List channels in a guild the account can see.
  * @returns {Promise<Array<{ id, name, type }>>}
  */
@@ -103,6 +133,12 @@ export async function listChannels(token, guildId) {
   // type 0 = text channel (GUILD_TEXT). We return all but flag types so the UI
   // can filter; full type list: https://discord.com/developers/docs/resources/channel#channel-object-channel-types
   return (data || []).map((c) => ({ id: c.id, name: c.name, type: c.type }));
+}
+
+/** Read recent messages from a channel for the desktop relay test tool. */
+export async function listRecentMessages(token, channelId, limit = 25) {
+  const safeLimit = Math.max(1, Math.min(50, Number(limit) || 25));
+  return apiCall(token, `/channels/${channelId}/messages?limit=${safeLimit}`);
 }
 
 /**
