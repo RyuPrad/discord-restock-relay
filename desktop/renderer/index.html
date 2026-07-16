@@ -28,9 +28,11 @@
           <div class="input-row token-row">
             <input id="token" type="password" autocomplete="off" placeholder="Paste token or click Login" />
             <button id="loginDiscord" class="button accent compact" type="button">Login</button>
+            <button id="verifyToken" class="button secondary compact" type="button">Verify</button>
             <button id="toggleToken" class="button ghost compact" type="button">Show</button>
           </div>
           <div id="tokenStatus" class="token-status" hidden></div>
+          <button id="forgetAccount" class="button link-danger compact" type="button" disabled>Forget account</button>
         </label>
 
         <label>
@@ -134,7 +136,7 @@
           <h2>Test a previous alert</h2>
           <button id="testClose" class="button ghost compact" type="button">✕</button>
         </div>
-        <p class="modal-intro">Choose a watched channel, load its recent relayable messages, then replay one to your destination webhook. Test alerts are clearly labeled.</p>
+        <p class="modal-intro">Choose a watched channel, then explicitly load recent relayable messages and replay one to your destination webhook. Test alerts are clearly labeled.</p>
 
         <label><span>Source channel</span>
           <select id="testChannelSelect"></select>

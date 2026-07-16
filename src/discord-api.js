@@ -1,173 +1,197 @@
-/**
- * discord-api.js — thin REST helpers used by the desktop app to validate a
- * Discord user token and resolve the account identity *before* the relay
- * starts. The gateway client (gateway.js) only listens; these functions are
- * the minimal REST surface we need for the UI.
- *
- * Nothing here can send messages as the user. /users/@me is a read-only
- * endpoint that returns the account behind the token.
- */
+import { RequestScheduler, defaultDelay } from "./request-scheduler.js";
+import { redact, registerSecrets, safeError } from "./redact.js";
 
 const API_BASE = "https://discord.com/api/v10";
 const PERMISSION_ADMINISTRATOR = 1n << 3n;
 const PERMISSION_MANAGE_WEBHOOKS = 1n << 29n;
+const MAX_429_ATTEMPTS = 3;
 
-/**
- * Verify a Discord user token by calling /users/@me.
- *
- * @param {string} token
- * @returns {Promise<{ valid: true, user: { id, username, globalName, discriminator } } | { valid: false, reason: string }>}
- */
-export async function verifyToken(token) {
-  if (!token || typeof token !== "string") {
-    return { valid: false, reason: "No token provided." };
+export class DiscordApiError extends Error {
+  constructor(message, fields = {}) {
+    super(redact(message));
+    this.name = "DiscordApiError";
+    if (Number.isInteger(fields.status)) this.status = fields.status;
+    if (typeof fields.code === "string") this.code = redact(fields.code);
+    if (Number.isFinite(fields.retryAfterMs)) this.retryAfterMs = Math.max(0, Math.round(fields.retryAfterMs));
   }
+}
 
-  let res;
+export function normalizeDiscordRoute(method, path) {
+  const pathname = String(path).split("?")[0];
+  return `${String(method || "GET").toUpperCase()} ${pathname
+    .replace(/\/channels\/\d+/g, "/channels/:channel")
+    .replace(/\/guilds\/\d+/g, "/guilds/:guild")
+    .replace(/\/webhooks\/\d+(?:\/[^/]+)?/g, "/webhooks/:webhook")}`;
+}
+
+function retryAfterMs(response, data) {
+  const bodyValue = Number(data?.retry_after);
+  if (Number.isFinite(bodyValue)) return Math.max(0, Math.ceil(bodyValue * 1_000));
+  const headerValue = Number(response.headers?.get?.("retry-after"));
+  if (Number.isFinite(headerValue)) return Math.max(0, Math.ceil(headerValue * 1_000));
+  return 1_000;
+}
+
+async function readJson(response) {
   try {
-    res = await fetch(`${API_BASE}/users/@me`, {
-      headers: { Authorization: token },
-    });
-  } catch (err) {
-    return { valid: false, reason: `Network error: ${err.message}` };
-  }
-
-  if (res.status === 401) return { valid: false, reason: "Invalid or expired token." };
-  if (res.status === 403) return { valid: false, reason: "Token rejected by Discord (403)." };
-  if (res.status === 429) return { valid: false, reason: "Rate limited. Try again in a moment." };
-
-  if (!res.ok) {
-    return { valid: false, reason: `Discord returned ${res.status}.` };
-  }
-
-  let body;
-  try {
-    body = await res.json();
+    return await response.json();
   } catch {
-    return { valid: false, reason: "Unexpected response from Discord." };
+    return null;
+  }
+}
+
+function sanitizedHttpMessage(status, data) {
+  if (status === 401) return "Invalid or expired token.";
+  if (status === 403) return "Discord rejected this request due to missing permission.";
+  if (status === 404) return "The requested Discord resource was not found.";
+  const code = typeof data?.code === "number" || typeof data?.code === "string" ? ` (${data.code})` : "";
+  return `Discord request failed with HTTP ${status}${code}.`;
+}
+
+export function createDiscordApi(dependencies = {}) {
+  const fetchImpl = dependencies.fetch || globalThis.fetch;
+  const now = dependencies.now || Date.now;
+  const delay = dependencies.delay || ((ms) => defaultDelay(ms, dependencies.timers || globalThis));
+  const scheduler = dependencies.scheduler || new RequestScheduler({ now, delay });
+
+  async function apiCall(token, path, { method = "GET", body } = {}) {
+    if (!token || typeof token !== "string") {
+      throw new DiscordApiError("No Discord token is available.", { status: 401, code: "TOKEN_MISSING" });
+    }
+    registerSecrets(token);
+    const route = normalizeDiscordRoute(method, path);
+
+    return scheduler.schedule(route, async (queue) => {
+      for (let attempt = 1; ; attempt += 1) {
+        await queue.waitForGlobalLimit();
+        let response;
+        try {
+          response = await fetchImpl(`${API_BASE}${path}`, {
+            method,
+            headers: {
+              Authorization: token,
+              ...(body ? { "Content-Type": "application/json" } : {}),
+            },
+            body: body ? JSON.stringify(body) : undefined,
+          });
+        } catch (error) {
+          throw new DiscordApiError(`Discord network request failed: ${redact(error?.message || "network error")}`, {
+            code: "NETWORK_ERROR",
+          });
+        }
+
+        const data = await readJson(response);
+        if (response.status === 429) {
+          const waitMs = retryAfterMs(response, data);
+          if (data?.global === true) queue.pauseGlobal(waitMs);
+          if (attempt >= MAX_429_ATTEMPTS) {
+            throw new DiscordApiError("Discord rate limit retry limit was reached.", {
+              status: 429,
+              code: "RATE_LIMITED",
+              retryAfterMs: waitMs,
+            });
+          }
+          await delay(waitMs);
+          continue;
+        }
+
+        if (!response.ok) {
+          throw new DiscordApiError(sanitizedHttpMessage(response.status, data), {
+            status: response.status,
+            code: data?.code == null ? "HTTP_ERROR" : String(data.code),
+          });
+        }
+        return data;
+      }
+    });
+  }
+
+  async function verifyToken(token) {
+    if (!token || typeof token !== "string") return { valid: false, reason: "No token provided." };
+    try {
+      const body = await apiCall(token, "/users/@me");
+      return {
+        valid: true,
+        user: {
+          id: body.id,
+          username: body.username,
+          globalName: body.global_name,
+          discriminator: body.discriminator,
+        },
+      };
+    } catch (error) {
+      const safe = safeError(error, "Token verification failed.");
+      return { valid: false, reason: safe.message, ...safe };
+    }
+  }
+
+  async function listGuilds(token) {
+    const data = await apiCall(token, "/users/@me/guilds");
+    return (data || []).map((guild) => ({ id: guild.id, name: guild.name, icon: guild.icon }));
+  }
+
+  async function listWebhookGuilds(token) {
+    const data = await apiCall(token, "/users/@me/guilds");
+    return (data || [])
+      .filter((guild) => {
+        if (guild.owner) return true;
+        try {
+          const permissions = BigInt(guild.permissions || "0");
+          return Boolean(permissions & PERMISSION_ADMINISTRATOR || permissions & PERMISSION_MANAGE_WEBHOOKS);
+        } catch {
+          return false;
+        }
+      })
+      .map((guild) => ({ id: guild.id, name: guild.name, icon: guild.icon, owner: Boolean(guild.owner) }));
+  }
+
+  async function listChannels(token, guildId) {
+    const data = await apiCall(token, `/guilds/${guildId}/channels`);
+    return (data || []).map((channel) => ({ id: channel.id, name: channel.name, type: channel.type }));
+  }
+
+  async function listRecentMessages(token, channelId, limit = 25) {
+    const safeLimit = Math.max(1, Math.min(25, Number(limit) || 25));
+    return apiCall(token, `/channels/${channelId}/messages?limit=${safeLimit}`);
+  }
+
+  async function createWebhook(token, channelId, name = "Restock Relay") {
+    const data = await apiCall(token, `/channels/${channelId}/webhooks`, {
+      method: "POST",
+      body: { name },
+    });
+    const url = `https://discord.com/api/webhooks/${data.id}/${data.token}`;
+    registerSecrets(url, data.token);
+    return { id: data.id, name: data.name, url };
+  }
+
+  async function listWebhooks(token, channelId) {
+    const data = await apiCall(token, `/channels/${channelId}/webhooks`);
+    return (data || []).map((webhook) => {
+      const url = webhook.token ? `https://discord.com/api/webhooks/${webhook.id}/${webhook.token}` : null;
+      if (url) registerSecrets(url, webhook.token);
+      return { id: webhook.id, name: webhook.name, url };
+    });
   }
 
   return {
-    valid: true,
-    user: {
-      id: body.id,
-      username: body.username,
-      globalName: body.global_name,
-      discriminator: body.discriminator,
-    },
+    apiCall,
+    verifyToken,
+    listGuilds,
+    listWebhookGuilds,
+    listChannels,
+    listRecentMessages,
+    createWebhook,
+    listWebhooks,
   };
 }
 
-/**
- * Minimal fetch wrapper that injects the Authorization header and turns
- * non-2xx into thrown errors with the response body snippet. Used by the
- * webhook-setup helpers below.
- */
-async function apiCall(token, path, { method = "GET", body } = {}) {
-  const res = await fetch(`${API_BASE}${path}`, {
-    method,
-    headers: {
-      Authorization: token,
-      ...(body ? { "Content-Type": "application/json" } : {}),
-    },
-    body: body ? JSON.stringify(body) : undefined,
-  });
+const defaultApi = createDiscordApi();
 
-  let data = null;
-  const text = await res.text();
-  try { data = text ? JSON.parse(text) : null; } catch { /* non-JSON */ }
-
-  if (!res.ok) {
-    const reason = data?.message || text || `HTTP ${res.status}`;
-    const err = new Error(reason);
-    err.status = res.status;
-    err.body = data;
-    throw err;
-  }
-  return data;
-}
-
-/**
- * List guilds the token's account is a member of.
- * @returns {Promise<Array<{ id, name, icon }>>}
- */
-export async function listGuilds(token) {
-  const data = await apiCall(token, "/users/@me/guilds");
-  return (data || []).map((g) => ({ id: g.id, name: g.name, icon: g.icon }));
-}
-
-/**
- * List only servers where Discord reports that the account can manage
- * webhooks. Owners are always eligible; otherwise Administrator or
- * Manage Webhooks must be present in the account's server permissions.
- */
-export async function listWebhookGuilds(token) {
-  const data = await apiCall(token, "/users/@me/guilds");
-  return (data || [])
-    .filter((guild) => {
-      if (guild.owner) return true;
-      try {
-        const permissions = BigInt(guild.permissions || "0");
-        return Boolean(
-          permissions & PERMISSION_ADMINISTRATOR
-          || permissions & PERMISSION_MANAGE_WEBHOOKS
-        );
-      } catch {
-        return false;
-      }
-    })
-    .map((guild) => ({
-      id: guild.id,
-      name: guild.name,
-      icon: guild.icon,
-      owner: Boolean(guild.owner),
-    }));
-}
-
-/**
- * List channels in a guild the account can see.
- * @returns {Promise<Array<{ id, name, type }>>}
- */
-export async function listChannels(token, guildId) {
-  const data = await apiCall(token, `/guilds/${guildId}/channels`);
-  // type 0 = text channel (GUILD_TEXT). We return all but flag types so the UI
-  // can filter; full type list: https://discord.com/developers/docs/resources/channel#channel-object-channel-types
-  return (data || []).map((c) => ({ id: c.id, name: c.name, type: c.type }));
-}
-
-/** Read recent messages from a channel for the desktop relay test tool. */
-export async function listRecentMessages(token, channelId, limit = 25) {
-  const safeLimit = Math.max(1, Math.min(50, Number(limit) || 25));
-  return apiCall(token, `/channels/${channelId}/messages?limit=${safeLimit}`);
-}
-
-/**
- * Create a webhook in a channel.
- * @param {string} token
- * @param {string} channelId
- * @param {string} name  webhook display name (e.g. "Restock Relay")
- * @returns {Promise<{ id, name, url }>}  url is the usable webhook URL
- */
-export async function createWebhook(token, channelId, name = "Restock Relay") {
-  const data = await apiCall(token, `/channels/${channelId}/webhooks`, {
-    method: "POST",
-    body: { name },
-  });
-  // Discord returns id + token. The usable URL is:
-  //   /api/webhooks/{id}/{token}
-  const url = `https://discord.com/api/webhooks/${data.id}/${data.token}`;
-  return { id: data.id, name: data.name, url };
-}
-
-/**
- * List existing webhooks in a channel (in case kazx wants to reuse one).
- * @returns {Promise<Array<{ id, name, url }>>}
- */
-export async function listWebhooks(token, channelId) {
-  const data = await apiCall(token, `/channels/${channelId}/webhooks`);
-  return (data || []).map((w) => ({
-    id: w.id,
-    name: w.name,
-    url: w.token ? `https://discord.com/api/webhooks/${w.id}/${w.token}` : null,
-  }));
-}
+export const verifyToken = defaultApi.verifyToken;
+export const listGuilds = defaultApi.listGuilds;
+export const listWebhookGuilds = defaultApi.listWebhookGuilds;
+export const listChannels = defaultApi.listChannels;
+export const listRecentMessages = defaultApi.listRecentMessages;
+export const createWebhook = defaultApi.createWebhook;
+export const listWebhooks = defaultApi.listWebhooks;

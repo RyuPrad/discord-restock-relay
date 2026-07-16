@@ -7,11 +7,87 @@
  *
  * Docs: https://discord.com/developers/docs/resources/webhook#execute-webhook
  */
+import { RequestScheduler, defaultDelay } from "./request-scheduler.js";
+import { redact, registerSecrets } from "./redact.js";
 
 /** Color for the embed sidebar (hex → int). */
 const COLOR_IN_STOCK = 0x2ecc71; // green
 const COLOR_OOS = 0xe74c3c; // red
 const FIXED_SENDER_SUFFIX = "Ryu-Chan";
+const MAX_429_ATTEMPTS = 3;
+
+function webhookQueueKey(webhookUrl) {
+  try {
+    const url = new URL(webhookUrl);
+    const parts = url.pathname.split("/").filter(Boolean);
+    const webhookIndex = parts.indexOf("webhooks");
+    return webhookIndex >= 0 && parts[webhookIndex + 1]
+      ? `${url.origin}/api/webhooks/${parts[webhookIndex + 1]}`
+      : url.origin;
+  } catch {
+    return "invalid-webhook";
+  }
+}
+
+async function readRetryAfter(response) {
+  let body = null;
+  try { body = await response.json(); } catch { /* ignored */ }
+  const fromBody = Number(body?.retry_after);
+  if (Number.isFinite(fromBody)) return Math.max(0, Math.ceil(fromBody * 1_000));
+  const fromHeader = Number(response.headers?.get?.("retry-after"));
+  if (Number.isFinite(fromHeader)) return Math.max(0, Math.ceil(fromHeader * 1_000));
+  return 1_000;
+}
+
+export function createWebhookPoster(dependencies = {}) {
+  const fetchImpl = dependencies.fetch || globalThis.fetch;
+  const now = dependencies.now || Date.now;
+  const delay = dependencies.delay || ((ms) => defaultDelay(ms, dependencies.timers || globalThis));
+  const scheduler = dependencies.scheduler || new RequestScheduler({ now, delay });
+
+  async function execute(webhookUrl, body, query) {
+    registerSecrets(webhookUrl);
+    const separator = webhookUrl.includes("?") ? "&" : "?";
+    const target = `${webhookUrl}${separator}${query}`;
+    return scheduler.schedule(webhookQueueKey(webhookUrl), async () => {
+      for (let attempt = 1; ; attempt += 1) {
+        let response;
+        try {
+          response = await fetchImpl(target, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          });
+        } catch (error) {
+          throw new Error(`Webhook network request failed: ${redact(error?.message || "network error")}`);
+        }
+
+        if (response.status === 429) {
+          const retryAfterMs = await readRetryAfter(response);
+          if (attempt >= MAX_429_ATTEMPTS) {
+            const error = new Error("Webhook rate limit retry limit was reached.");
+            error.status = 429;
+            error.retryAfterMs = retryAfterMs;
+            throw error;
+          }
+          await delay(retryAfterMs);
+          continue;
+        }
+
+        if (!response.ok) {
+          const error = new Error(`Webhook request failed with HTTP ${response.status}.`);
+          error.status = response.status;
+          throw error;
+        }
+        return response;
+      }
+    });
+  }
+
+  return { execute };
+}
+
+const defaultPoster = createWebhookPoster();
 
 function destinationSenderName(name) {
   const suffix = ` • ${FIXED_SENDER_SUFFIX}`;
@@ -63,16 +139,7 @@ export async function postAlert(webhookUrl, alert) {
     ],
   };
 
-  const res = await fetch(webhookUrl + "?wait=true", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-
-  if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    throw new Error(`webhook ${res.status}: ${text.slice(0, 200)}`);
-  }
+  await defaultPoster.execute(webhookUrl, body, "wait=true");
 }
 
 function cleanEmbed(embed = {}) {
@@ -221,15 +288,5 @@ export async function postSourceMessage(webhookUrl, message, options = {}) {
     throw new Error("Discord returned this message without its visible payload. Reload recent alerts and try again.");
   }
 
-  const separator = webhookUrl.includes("?") ? "&" : "?";
-  const res = await fetch(`${webhookUrl}${separator}wait=true&with_components=true`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-
-  if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    throw new Error(`webhook ${res.status}: ${text.slice(0, 300)}`);
-  }
+  await defaultPoster.execute(webhookUrl, body, "wait=true&with_components=true");
 }

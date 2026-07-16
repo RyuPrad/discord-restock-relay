@@ -1,148 +1,114 @@
-# discord-restock-relay
+# Discord Restock Relay
 
-Reads restock alerts from a set of Discord channels and forwards them to a webhook in your own server. Runs entirely on your machine. **Your token never leaves your computer.**
+Reads new messages from selected Discord channels and forwards relayable alerts to a Discord webhook. The relay never sends messages as the Discord user account; destination posts are made only through the configured webhook.
 
-## How it works
+> Discord user-account automation can violate Discord's Terms of Service and may lead to account action. This project does not impersonate an official client or add fingerprinting, build-number spoofing, official-client headers, or other detection-evasion behavior.
 
-```
-[Your Discord account]                  [Your friends' server]
-  gateway.js ──listen──►  7 channels       webhook.js ──POST──►  #restock-alerts
-      │                   (read-only)              │
-      ▼                                            ▼
-  parse.js → dedup.js → webhook.js           clean embed per alert
-```
+## Reliability and security behavior
 
-The reader connects to the Discord **gateway** over WebSocket, listens for new messages in the channels you list, pulls the product link + price + stock out of each alert embed, skips duplicates and out-of-stock posts, and forwards the rest to a **webhook** in your friends' server.
+- The Gateway client keeps the existing IDENTIFY properties and intents, uses Gateway v10, resumes with opcode `6`, answers heartbeat requests immediately, and keeps first-heartbeat and recurring-heartbeat timers separate.
+- Reconnects use exponential backoff with jitter, capped at two minutes. Fatal close codes `4004`, `4013`, and `4014` stop immediately. Ten failed reconnects, ten connection losses in ten minutes, or three invalid sessions in five minutes also require a manual restart.
+- Discord REST requests are serialized per normalized route. Global and route `429` responses honor `retry_after` and stop after three total attempts.
+- Webhook posts are FIFO per destination webhook, so the same webhook is never posted to concurrently. Webhook `429` responses also honor `retry_after` and stop after three total attempts.
+- Only one process may use a given Discord account token at a time. The account lock filename is a SHA-256 digest, never the token, and stale locks are reclaimed only when the recorded process is no longer alive.
+- Logs and user-facing errors redact registered credentials, webhook URLs, Authorization values, Gateway session and resume data, encrypted blobs, and raw HTTP response bodies.
 
-It can only read. There is no code to send messages *as your account* — by construction.
+## Desktop app
 
-## ⚠️ Read this first
-
-Automating a user account (a "selfbot") is against Discord's Terms of Service and can get the account banned. This tool is designed to minimize that risk:
-
-- **Read-only** — it never sends messages as you, only listens.
-- **One connection, no spam** — single gateway socket, normal heartbeat, no API hammering.
-- **Your token stays local** — it's read from `config.json` on your machine and never transmitted anywhere except Discord's own gateway.
-
-You accept the risk by running it.
-
-## Setup (Windows)
-
-### Desktop app (recommended)
-
-The project now includes a Windows desktop control panel. After dependencies are installed, launch it during development with:
+Run the Electron control panel during development:
 
 ```bash
+npm install
 npm run desktop
 ```
 
-To build normal double-clickable Windows apps:
+Build Windows installer and portable packages:
 
 ```bash
 npm run dist:win
 ```
 
-The finished files are placed in `dist/`:
+### Desktop credential storage
 
-- `Restock Relay Setup ... .exe` installs the app and creates Desktop/Start Menu shortcuts.
-- `Restock Relay ... .exe` is the portable version and can be opened directly without installation.
+The desktop main process owns the Discord token and webhook URL. Renderer configuration and Discord REST IPC never contain stored secrets.
 
-The desktop app stores its private settings in your Windows application-data folder rather than inside the project directory.
+On supported systems, credentials are encrypted with Electron `safeStorage` and written atomically to the application-data `config.json`. Existing plaintext desktop credentials are migrated only after encryption and replacement succeed; a failed migration leaves the original file untouched.
 
-### Command-line setup
+When secure storage is unavailable, newly entered credentials remain in memory for the current app session only and the UI shows a warning. Existing encrypted blobs are preserved on disk rather than overwritten.
 
-### 1. Install Node.js
-Download the LTS installer from <https://nodejs.org> and install it (just click Next through the defaults). Verify it works:
-```bash
-node --version
-```
+The desktop app verifies an available encrypted token once during startup. Typing a token does not trigger network traffic; use the explicit **Verify** button or the isolated Discord **Login** window.
 
-### 2. Get the code and install dependencies
-Put this folder somewhere permanent (e.g. `C:\Users\you\restock-relay`), then in that folder:
-```bash
-npm install
-```
+**Forget account** stops the relay, removes the saved token and account identity, clears the isolated login session and recent-message cache, and keeps webhook, channel, filter, brand, and dedup settings.
 
-### 3. Create your webhook (in your friends' server)
-1. In your friends' server, make a channel (e.g. `#restock-alerts`).
-2. **Channel Settings → Integrations → Webhooks → New Webhook**.
-3. Name it whatever, **Copy Webhook URL**.
+### Previous-alert replay
 
-### 4. Get your Discord user token
-> Never share this. Anyone with it can log in as you.
+Opening the replay dialog or changing its channel does not read message history. History is requested only after **Load recent alerts** is clicked. Requests are serialized per channel, limited to 25 messages, and cached in memory for at most five minutes with a 100-entry cap. Closing the dialog, changing channels, forgetting the account, or exiting clears the cache.
 
-1. Open Discord in your browser (Chrome/Edge), press **F12** to open DevTools.
-2. Go to the **Network** tab.
-3. Click any channel / send any message to generate network traffic.
-4. Find any request to `discord.com` (filter by `discord`).
-5. Look at **Request Headers → authorization**. That long string is your token.
+## Command-line use
 
-### 5. Fill in `config.json`
-Copy the example file:
+Copy the example configuration and fill in the required values:
+
 ```bash
 cp config.example.json config.json
-```
-Then open `config.json` and set:
-- `token` → your user token (from step 4)
-- `webhookUrl` → your webhook URL (from step 3)
-- `channels` → already filled with the 7 channel IDs. Edit labels if you want.
-
-### 6. Run it
-```bash
 npm start
 ```
-You should see:
+
+The CLI `config.json` is plaintext and must be protected as a secret. As an alternative, leave placeholder values in the file and provide credentials through environment variables:
+
+```bash
+RELAY_TOKEN="your-token" \
+RELAY_WEBHOOK_URL="https://discord.com/api/webhooks/..." \
+npm start
 ```
-[relay] watching 7 channel(s)
-[gateway] opening socket...
-[gateway] READY — session ...
-[relay] connected — listening for restock alerts
-```
 
-Leave the window open. When a restock drops in any of the 7 channels, it'll appear in your friends' server within ~1 second.
+Use `RELAY_CONFIG_PATH` to load a configuration file from another location.
 
-## Keeping it running
+## Configuration
 
-- **Don't let your PC sleep** during drops. Use a "Keep Awake" browser extension or change power settings so the screen lock doesn't kill Node.
-- If it crashes or loses connection, it **auto-reconnects** with backoff. You don't need to babysit it.
-- To stop it: press **Ctrl+C**. It'll flush the dedup list cleanly so it doesn't re-send old alerts next time.
-
-## Config reference (`config.json`)
-
-| Key | What it does |
+| Key | Description |
 |---|---|
-| `token` | Your Discord user token. **Secret.** |
-| `webhookUrl` | Where alerts get posted. |
-| `channels` | Map of channel ID → friendly label (shown in the alert). |
-| `inStockOnly` | `true` = skip "out of stock" / "sold out" alerts. |
-| `dedupSeconds` | Don't re-relay the same URL within this window (default 3600 = 1 hour). |
-| `brand` | Editable destination sender name. A fixed attribution suffix is appended in the webhook output. |
+| `token` | Discord user token used for Gateway and REST access. Required for CLI unless `RELAY_TOKEN` is set. |
+| `webhookUrl` | Destination Discord webhook. Required for CLI unless `RELAY_WEBHOOK_URL` is set. |
+| `channels` | Object mapping source channel IDs to friendly labels. At least one valid channel ID is required. |
+| `inStockOnly` | When `true`, skips alerts parsed as sold out, unavailable, or coming soon. |
+| `dedupSeconds` | Time window during which a previously forwarded URL is treated as a duplicate. |
+| `brand` | Editable destination sender name. The fixed attribution suffix remains appended. |
+
+The CLI configuration file may contain comment-like keys beginning with `//`; those keys are ignored.
+
+## Runtime lifecycle
+
+The relay acquires the per-account lock before loading dedup state or opening the Gateway. On normal stop, fatal Gateway shutdown, startup failure, signal handling, or crash cleanup, it closes the socket, flushes dedup state, and releases the lock once.
+
+Desktop Gateway status uses this shape:
+
+```json
+{
+  "state": "connecting | connected | reconnecting | stopped | fatal",
+  "reconnectAttempt": 0,
+  "nextRetryMs": null,
+  "reason": null
+}
+```
 
 ## Troubleshooting
 
-**`ERROR: config.json is missing a real value for "token"`**
-You didn't fill in `config.json`. Re-read step 5.
+**The app says secure storage is unavailable**
+Credentials entered during that run are session-only. Existing encrypted credentials are not deleted. Restore the operating-system credential service and restart the app to unlock them.
 
-**`gateway closed: code=4004`**
-Wrong token. Re-grab it from DevTools — tokens expire.
+**The app says another process is already connected**
+Close the other desktop or CLI relay using the same Discord account. A stale lock is reclaimed automatically only after its process is confirmed dead.
 
-**`gateway closed: code=4014`**
-Shouldn't happen (we only request message intents, which user accounts have by default). If it does, Discord changed something — tell me.
+**Gateway status becomes fatal**
+Correct the token or intent problem when a fatal close code is shown, or investigate the repeated connection/session failure, then start the relay manually.
 
-**It connects but no alerts come through**
-Make sure the channel IDs in `config.json` are right (Dev Mode → right-click channel → Copy ID). And remember: it only relays *new* messages from the moment it starts — it won't backfill history.
+**Recent alerts do not load automatically**
+This is intentional. Open the replay dialog, choose a channel, and click **Load recent alerts**.
 
-**Webhook posts fail with 429**
-Rate limited. Discord allows ~30 webhook messages per minute. The dedup filter keeps this well under that for normal restock volume.
+## Tests
 
-## Files
+```bash
+npm test
+```
 
-| File | Purpose |
-|---|---|
-| `src/gateway.js` | WebSocket gateway client (connect, identify, resume, heartbeat). |
-| `src/parse.js` | Extracts link/price/stock from a message embed. |
-| `src/dedup.js` | Time-windowed "already seen this link?" store, persisted to `data/seen.json`. |
-| `src/webhook.js` | POSTs a clean embed to your webhook. |
-| `src/index.js` | Wires it all together. |
-| `config.json` | Your secrets + settings (gitignored). |
-| `data/seen.json` | Dedup state (auto-generated, gitignored). |
+The tests cover parsing, Gateway identify/resume/heartbeat behavior, fatal and invalid-session handling, REST and webhook queues and rate limits, per-account locking, encrypted migration and fallback storage, token-free renderer IPC, replay loading behavior, redaction, and fatal relay cleanup.

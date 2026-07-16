@@ -1,7 +1,10 @@
+import { EventEmitter } from "node:events";
 import { connectGateway } from "./gateway.js";
 import { parseMessage } from "./parse.js";
 import { initDedup, isDuplicate, flushNow } from "./dedup.js";
 import { postSourceMessage } from "./webhook.js";
+import { acquireAccountLock } from "./instance-lock.js";
+import { createRedactingLogger, redact, registerSecrets } from "./redact.js";
 
 export function cleanConfig(input = {}) {
   const clean = {};
@@ -39,75 +42,126 @@ export function validateConfig(input) {
   return { config: cfg, errors };
 }
 
-export async function startRelay(input, logger = console) {
+export async function startRelay(input, logger = console, dependencies = {}) {
   const { config: cfg, errors } = validateConfig(input);
   if (errors.length) throw new Error(errors.join("\n"));
 
-  await initDedup(Number(cfg.dedupSeconds ?? 3600));
-  const watchedIds = new Set(Object.keys(cfg.channels));
-  logger.log(`[relay] watching ${watchedIds.size} channel(s)`);
+  registerSecrets(cfg.token, cfg.webhookUrl);
+  const safeLogger = createRedactingLogger(logger, [cfg.token, cfg.webhookUrl]);
+  const acquireLock = dependencies.acquireAccountLock || acquireAccountLock;
+  const initializeDedup = dependencies.initDedup || initDedup;
+  const flushDedup = dependencies.flushNow || flushNow;
+  const gatewayFactory = dependencies.connectGateway || connectGateway;
+  const sendWebhook = dependencies.postSourceMessage || postSourceMessage;
+  const relayEvents = new EventEmitter();
 
-  const gateway = connectGateway({ token: cfg.token });
+  let lock = null;
+  let gateway = null;
   let stopped = false;
+  let stopping = null;
+  let fatalReason = null;
 
-  async function handleMessage(channelId, msg) {
-    const source = cfg.channels[channelId] || "Unknown channel";
-    const author = msg.author?.global_name || msg.author?.username || "Unknown author";
-    logger.log(`[relay] received ← ${source} from ${author}`);
+  async function finalize(reason = "stopped", { shutdownGateway = true } = {}) {
+    if (stopping) return stopping;
+    stopping = (async () => {
+      stopped = true;
+      if (reason === "fatal") safeLogger.error(`[relay] fatal stop: ${fatalReason || "Gateway stopped."}`);
+      else safeLogger.log("[relay] shutting down...");
 
-    // Avoid an accidental relay loop if the destination webhook channel is
-    // also selected as a watched source channel.
-    if (msg.webhook_id) {
-      logger.log(`[relay] skip (webhook message): ${source}`);
-      return;
-    }
-
-    const alert = parseMessage(msg);
-    if (alert) {
-      if (cfg.inStockOnly && alert.outOfStock) {
-        logger.log(`[relay] skip (OOS): ${alert.title}`);
-        return;
+      if (shutdownGateway && typeof gateway?.shutdown === "function") gateway.shutdown();
+      await flushDedup();
+      if (lock) {
+        const currentLock = lock;
+        lock = null;
+        await currentLock.release();
       }
 
-      if (isDuplicate(alert.url)) {
-        logger.log(`[relay] skip (dup): ${alert.title}`);
-        return;
-      }
-
-      logger.log(`[relay] forward → ${source}: ${alert.title} (${alert.url})`);
-    } else {
-      // A watched channel is a mirror source, so plain text and other visible
-      // messages should still be forwarded even when they are not recognized
-      // as product/restock alerts.
-      logger.log(`[relay] forward → ${source}: plain message`);
-    }
-
-    try {
-      await postSourceMessage(cfg.webhookUrl, msg, {
-        source,
-        brand: cfg.brand || "Restock Relay",
-      });
-    } catch (err) {
-      logger.error(`[relay] webhook failed: ${err.message}`);
-    }
+      const status = reason === "fatal"
+        ? { state: "fatal", reconnectAttempt: 0, nextRetryMs: null, reason: fatalReason || "Gateway stopped." }
+        : { state: "stopped", reconnectAttempt: 0, nextRetryMs: null, reason: null };
+      relayEvents.emit("status", status);
+      relayEvents.emit("stopped", { fatal: reason === "fatal", reason: status.reason });
+      if (reason !== "fatal") safeLogger.log("[relay] stopped");
+    })();
+    return stopping;
   }
 
-  gateway.on("ready", () => logger.log("[relay] connected — listening for restock alerts"));
-  gateway.on("message", (msg) => {
-    if (stopped || !watchedIds.has(msg.channel_id)) return;
-    handleMessage(msg.channel_id, msg).catch((err) => logger.error(`[relay] handler error: ${err.message}`));
-  });
-  gateway.on("drop", (reason) => logger.warn(`[relay] gateway dropped: ${reason}`));
-  gateway.on("error", (err) => logger.error(`[relay] gateway error: ${err.message}`));
+  try {
+    lock = await acquireLock(cfg.token, dependencies.lockOptions);
+    await initializeDedup(Number(cfg.dedupSeconds ?? 3600));
 
-  return {
-    async stop() {
-      if (stopped) return;
-      stopped = true;
-      logger.log("[relay] shutting down...");
-      await flushNow();
-      if (typeof gateway.shutdown === "function") gateway.shutdown();
-      logger.log("[relay] stopped");
-    },
-  };
+    const watchedIds = new Set(Object.keys(cfg.channels));
+    safeLogger.log(`[relay] watching ${watchedIds.size} channel(s)`);
+    gateway = gatewayFactory(
+      { token: cfg.token },
+      { logger: safeLogger, ...(dependencies.gatewayDependencies || {}) },
+    );
+
+    async function handleMessage(channelId, msg) {
+      const source = cfg.channels[channelId] || "Unknown channel";
+      const author = msg.author?.global_name || msg.author?.username || "Unknown author";
+      safeLogger.log(`[relay] received ← ${source} from ${author}`);
+
+      if (msg.webhook_id) {
+        safeLogger.log(`[relay] skip (webhook message): ${source}`);
+        return;
+      }
+
+      const alert = parseMessage(msg);
+      if (alert) {
+        if (cfg.inStockOnly && alert.outOfStock) {
+          safeLogger.log(`[relay] skip (OOS): ${alert.title}`);
+          return;
+        }
+        if (isDuplicate(alert.url)) {
+          safeLogger.log(`[relay] skip (dup): ${alert.title}`);
+          return;
+        }
+        safeLogger.log(`[relay] forward → ${source}: ${alert.title} (${alert.url})`);
+      } else {
+        safeLogger.log(`[relay] forward → ${source}: plain message`);
+      }
+
+      try {
+        await sendWebhook(cfg.webhookUrl, msg, {
+          source,
+          brand: cfg.brand || "Restock Relay",
+        });
+      } catch (error) {
+        safeLogger.error(`[relay] webhook failed: ${redact(error?.message || error)}`);
+      }
+    }
+
+    gateway.on("ready", () => safeLogger.log("[relay] connected — listening for restock alerts"));
+    gateway.on("message", (msg) => {
+      if (stopped || !watchedIds.has(msg.channel_id)) return;
+      handleMessage(msg.channel_id, msg)
+        .catch((error) => safeLogger.error(`[relay] handler error: ${redact(error?.message || error)}`));
+    });
+    gateway.on("drop", (reason) => safeLogger.warn(`[relay] gateway dropped: ${redact(reason)}`));
+    gateway.on("error", (error) => safeLogger.error(`[relay] gateway error: ${redact(error?.message || error)}`));
+    gateway.on("status", (status) => relayEvents.emit("status", status));
+    gateway.on("fatal", (error) => {
+      fatalReason = redact(error?.message || "Gateway stopped after a fatal condition.");
+      relayEvents.emit("fatal", new Error(fatalReason));
+      finalize("fatal", { shutdownGateway: false }).catch((finalizeError) => {
+        safeLogger.error(`[relay] fatal cleanup failed: ${redact(finalizeError?.message || finalizeError)}`);
+      });
+    });
+
+    return Object.assign(relayEvents, {
+      async stop() {
+        await finalize("stopped");
+      },
+      get stopped() {
+        return stopped;
+      },
+    });
+  } catch (error) {
+    stopped = true;
+    if (typeof gateway?.shutdown === "function") gateway.shutdown();
+    await flushDedup().catch(() => undefined);
+    if (lock) await lock.release().catch(() => undefined);
+    throw new Error(redact(error?.message || error));
+  }
 }

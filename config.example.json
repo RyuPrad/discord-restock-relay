@@ -1,10 +1,10 @@
 {
   "//": "Copy this file to config.json and fill in your values. NEVER share config.json or your token.",
 
-  "//token": "Your Discord USER token (the account that can read the source channels). Keep it secret.",
+  "//token": "Your Discord USER token. Keep this plaintext CLI file secret. RELAY_TOKEN overrides this value.",
   "token": "PASTE_YOUR_USER_TOKEN_HERE",
 
-  "//webhookUrl": "Webhook URL from your friends' server (Channel Settings → Integrations → Webhooks → New Webhook → Copy URL).",
+  "//webhookUrl": "Destination webhook URL. RELAY_WEBHOOK_URL overrides this value.",
   "webhookUrl": "https://discord.com/api/webhooks/XXXXXXXXX/YYYYYYYYYYY",
 
   "//channels": "Source channel IDs to watch, mapped to a friendly label used in the relayed message.",

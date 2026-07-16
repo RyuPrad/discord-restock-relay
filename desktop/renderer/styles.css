@@ -31,7 +31,7 @@ textarea { resize: vertical; line-height: 1.55; font-family: "Cascadia Code", Co
 small { display: block; color: #64748b; margin-top: 7px; }
 code { color: #93c5fd; }
 .input-row { display: grid; grid-template-columns: 1fr auto; gap: 9px; }
-.input-row.token-row { grid-template-columns: minmax(0, 1fr) auto auto; }
+.input-row.token-row { grid-template-columns: minmax(0, 1fr) auto auto auto; }
 .input-row.webhook-row { grid-template-columns: minmax(0, 1fr) auto; }
 .grid-two { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 .channels-setting { margin-bottom: 18px; }
@@ -60,6 +60,7 @@ code { color: #93c5fd; }
 .button.primary { background: #2563eb; }
 .button.secondary { background: #334155; }
 .button.danger { background: #b91c1c; }
+.button.link-danger { display: inline-block; margin-top: 7px; padding-left: 0; padding-right: 0; border: 0; background: transparent; color: #fca5a5; font-size: 12px; }
 .button.ghost { border-color: #334155; background: transparent; color: #cbd5e1; padding: 8px 12px; }
 .button.compact { padding: 8px 13px; }
 .button.accent { background: #5865f2; }
@@ -123,8 +124,8 @@ select:focus { border-color: #3b82f6; box-shadow: 0 0 0 3px rgba(59,130,246,.16)
 .channel-remove { flex: 0 0 auto; }
 @media (max-width: 760px) {
   .grid-two { grid-template-columns: 1fr; gap: 0; }
-  .input-row.token-row { grid-template-columns: minmax(0, 1fr) auto; }
-  .input-row.token-row #toggleToken { grid-column: 2; }
+  .input-row.token-row { grid-template-columns: minmax(0, 1fr) auto auto; }
+  .input-row.token-row #toggleToken { grid-column: 3; }
   .field-heading { align-items: stretch; flex-direction: column; }
   .channel-add-row { grid-template-columns: 1fr; }
 }
