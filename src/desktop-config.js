@@ -35,13 +35,25 @@ export function createDesktopConfigStore({ filePath, safeStorage, fs = {} }) {
   };
   let settings = { ...DESKTOP_DEFAULTS };
   let token = "";
-  let webhookUrl = "";
+  let destinations = {};
   let account = null;
   let warning = null;
   let loaded = false;
   let legacyPlaintextPending = false;
   let opaqueEncryptedToken = "";
   let opaqueEncryptedWebhookUrl = "";
+  let opaqueEncryptedDestinations = "";
+
+  function cleanDestinations(input = {}) {
+    if (!input || typeof input !== "object" || Array.isArray(input)) return {};
+    const clean = {};
+    for (const [name, value] of Object.entries(input)) {
+      const url = typeof value === "string" ? value : value?.url;
+      const key = String(name || "").trim();
+      if (key && String(url || "").trim()) clean[key] = String(url).trim();
+    }
+    return clean;
+  }
 
   function encryptionAvailable() {
     try {
@@ -79,7 +91,8 @@ export function createDesktopConfigStore({ filePath, safeStorage, fs = {} }) {
     const output = { ...settings, ...(account ? { account } : {}) };
     if (token) output.encryptedToken = encrypt(token);
     else if (opaqueEncryptedToken) output.encryptedToken = opaqueEncryptedToken;
-    if (webhookUrl) output.encryptedWebhookUrl = encrypt(webhookUrl);
+    if (Object.keys(destinations).length) output.encryptedDestinations = encrypt(JSON.stringify(destinations));
+    else if (opaqueEncryptedDestinations) output.encryptedDestinations = opaqueEncryptedDestinations;
     else if (opaqueEncryptedWebhookUrl) output.encryptedWebhookUrl = opaqueEncryptedWebhookUrl;
     return output;
   }
@@ -91,8 +104,8 @@ export function createDesktopConfigStore({ filePath, safeStorage, fs = {} }) {
       await atomicWrite({
         ...settings,
         ...(account ? { account } : {}),
-        ...(allowLegacyRemoval && legacyPlaintextPending && webhookUrl ? { webhookUrl } : {}),
         ...(opaqueEncryptedToken ? { encryptedToken: opaqueEncryptedToken } : {}),
+        ...(opaqueEncryptedDestinations ? { encryptedDestinations: opaqueEncryptedDestinations } : {}),
         ...(opaqueEncryptedWebhookUrl ? { encryptedWebhookUrl: opaqueEncryptedWebhookUrl } : {}),
       });
       legacyPlaintextPending = false;
@@ -120,10 +133,12 @@ export function createDesktopConfigStore({ filePath, safeStorage, fs = {} }) {
 
     const plaintextToken = typeof raw.token === "string" ? raw.token : "";
     const plaintextWebhook = typeof raw.webhookUrl === "string" ? raw.webhookUrl : "";
-    if (plaintextToken || plaintextWebhook) {
+    const plaintextDestinations = cleanDestinations(raw.destinations);
+    if (plaintextToken || plaintextWebhook || Object.keys(plaintextDestinations).length) {
       token = plaintextToken;
-      webhookUrl = plaintextWebhook;
-      registerSecrets(token, webhookUrl);
+      destinations = plaintextDestinations;
+      if (plaintextWebhook && !destinations.default) destinations.default = plaintextWebhook;
+      registerSecrets(token, ...Object.values(destinations));
       legacyPlaintextPending = true;
       if (encryptionAvailable()) {
         try {
@@ -137,17 +152,19 @@ export function createDesktopConfigStore({ filePath, safeStorage, fs = {} }) {
       return getPublicConfig();
     }
 
-    if (raw.encryptedToken || raw.encryptedWebhookUrl) {
+    if (raw.encryptedToken || raw.encryptedWebhookUrl || raw.encryptedDestinations) {
       opaqueEncryptedToken = typeof raw.encryptedToken === "string" ? raw.encryptedToken : "";
       opaqueEncryptedWebhookUrl = typeof raw.encryptedWebhookUrl === "string" ? raw.encryptedWebhookUrl : "";
-      registerSecrets(opaqueEncryptedToken, opaqueEncryptedWebhookUrl);
+      opaqueEncryptedDestinations = typeof raw.encryptedDestinations === "string" ? raw.encryptedDestinations : "";
+      registerSecrets(opaqueEncryptedToken, opaqueEncryptedWebhookUrl, opaqueEncryptedDestinations);
       if (!encryptionAvailable()) {
         warning = "Saved credentials could not be unlocked because secure credential storage is unavailable.";
       } else {
         try {
           if (raw.encryptedToken) token = decrypt(raw.encryptedToken);
-          if (raw.encryptedWebhookUrl) webhookUrl = decrypt(raw.encryptedWebhookUrl);
-          registerSecrets(token, webhookUrl);
+          if (raw.encryptedDestinations) destinations = cleanDestinations(JSON.parse(decrypt(raw.encryptedDestinations)));
+          if (raw.encryptedWebhookUrl && !destinations.default) destinations.default = decrypt(raw.encryptedWebhookUrl);
+          registerSecrets(token, ...Object.values(destinations));
         } catch {
           throw new Error("Saved credentials could not be decrypted.");
         }
@@ -161,19 +178,20 @@ export function createDesktopConfigStore({ filePath, safeStorage, fs = {} }) {
     const secure = encryptionAvailable();
     return {
       config: { ...settings },
+      destinationNames: Object.keys(destinations),
       tokenSaved: Boolean(opaqueEncryptedToken || (token && secure)),
-      webhookSaved: Boolean(opaqueEncryptedWebhookUrl || (webhookUrl && secure)),
+      webhookSaved: Boolean(opaqueEncryptedWebhookUrl || opaqueEncryptedDestinations || (Object.keys(destinations).length && secure)),
       tokenAvailable: Boolean(token),
-      webhookAvailable: Boolean(webhookUrl),
+      webhookAvailable: Object.keys(destinations).length > 0,
       tokenSessionOnly: Boolean(token && !secure),
-      webhookSessionOnly: Boolean(webhookUrl && !secure),
+      webhookSessionOnly: Boolean(Object.keys(destinations).length && !secure),
       account,
       warning,
     };
   }
 
   function getFullConfig() {
-    return { ...settings, token, webhookUrl };
+    return { ...settings, token, destinations: { ...destinations } };
   }
 
   async function saveSettings(input = {}) {
@@ -185,9 +203,9 @@ export function createDesktopConfigStore({ filePath, safeStorage, fs = {} }) {
       registerSecrets(token);
     }
     if (typeof input.webhookUrl === "string" && input.webhookUrl.trim()) {
-      webhookUrl = input.webhookUrl.trim();
+      destinations.default = input.webhookUrl.trim();
       if (encryptionAvailable()) opaqueEncryptedWebhookUrl = "";
-      registerSecrets(webhookUrl);
+      registerSecrets(destinations.default);
     }
     const result = await persist();
     return { ...getPublicConfig(), warning: result.warning };
@@ -203,11 +221,79 @@ export function createDesktopConfigStore({ filePath, safeStorage, fs = {} }) {
   }
 
   async function setWebhookUrl(value) {
-    webhookUrl = String(value || "").trim();
+    destinations.default = String(value || "").trim();
     if (encryptionAvailable()) opaqueEncryptedWebhookUrl = "";
-    registerSecrets(webhookUrl);
+    registerSecrets(destinations.default);
     await persist();
     return getPublicConfig();
+  }
+
+  async function setDestination(name, value) {
+    const key = String(name || "").trim();
+    const url = String(value || "").trim();
+    if (!key) throw new Error("Destination name is required.");
+    if (!url) throw new Error("Destination webhook URL is required.");
+    destinations[key] = url;
+    if (encryptionAvailable()) {
+      opaqueEncryptedDestinations = "";
+      opaqueEncryptedWebhookUrl = "";
+    }
+    registerSecrets(url);
+    await persist();
+    return getPublicConfig();
+  }
+
+  async function removeDestination(name) {
+    const key = String(name || "").trim();
+    delete destinations[key];
+    const removedNames = [key];
+    settings = {
+      ...settings,
+      channels: Object.fromEntries(Object.entries(settings.channels || {}).map(([id, value]) => {
+        if (!value || typeof value !== "object" || Array.isArray(value)) return [id, value];
+        const routed = Array.isArray(value.destinations)
+          ? value.destinations.filter((destination) => !removedNames.includes(destination))
+          : [];
+        const next = { ...value };
+        if (routed.length) next.destinations = routed;
+        else delete next.destinations;
+        return [id, next];
+      })),
+    };
+    if (encryptionAvailable()) {
+      opaqueEncryptedDestinations = "";
+      opaqueEncryptedWebhookUrl = "";
+    }
+    await persist();
+    return getPublicConfig();
+  }
+
+  async function removeDestinationsByWebhookId(webhookId) {
+    const id = String(webhookId || "").trim();
+    const removedNames = Object.entries(destinations)
+      .filter(([, url]) => new RegExp(`/webhooks/${id}(?:/|$)`).test(String(url)))
+      .map(([name]) => name);
+    if (!removedNames.length) return { ...getPublicConfig(), removedDestinationNames: [] };
+    for (const name of removedNames) delete destinations[name];
+    settings = {
+      ...settings,
+      channels: Object.fromEntries(Object.entries(settings.channels || {}).map(([id, value]) => {
+        if (!value || typeof value !== "object" || Array.isArray(value)) return [id, value];
+        const routed = Array.isArray(value.destinations)
+          ? value.destinations.filter((destination) => !removedNames.includes(destination))
+          : [];
+        const next = { ...value };
+        if (routed.length) next.destinations = routed;
+        else delete next.destinations;
+        return [id, next];
+      })),
+    };
+    if (encryptionAvailable()) {
+      opaqueEncryptedDestinations = "";
+      opaqueEncryptedWebhookUrl = "";
+    }
+    await persist();
+    return { ...getPublicConfig(), removedDestinationNames: removedNames };
   }
 
   async function forgetAccount() {
@@ -223,6 +309,9 @@ export function createDesktopConfigStore({ filePath, safeStorage, fs = {} }) {
     saveSettings,
     setToken,
     setWebhookUrl,
+    setDestination,
+    removeDestination,
+    removeDestinationsByWebhookId,
     forgetAccount,
     getPublicConfig,
     getFullConfig,

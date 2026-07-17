@@ -4,16 +4,25 @@
   "//token": "Your Discord USER token. Keep this plaintext CLI file secret. RELAY_TOKEN overrides this value.",
   "token": "PASTE_YOUR_USER_TOKEN_HERE",
 
-  "//webhookUrl": "Destination webhook URL. RELAY_WEBHOOK_URL overrides this value.",
-  "webhookUrl": "https://discord.com/api/webhooks/XXXXXXXXX/YYYYYYYYYYY",
+  "//destinations": "Named destination webhooks. A legacy single webhookUrl is also supported, and RELAY_WEBHOOK_URL supplies that default destination.",
+  "destinations": {
+    "main": "https://discord.com/api/webhooks/XXXXXXXXX/YYYYYYYYYYY",
+    "news": "https://discord.com/api/webhooks/AAAAAAAAA/BBBBBBBBBBB"
+  },
 
   "//channels": "Source channel IDs to watch, mapped to a friendly label used in the relayed message.",
   "channels": {
-    "1373855048190394428": "Pokemon Center CA",
+    "1373855048190394428": {
+      "label": "Pokemon Center CA",
+      "destinations": ["main"]
+    },
     "1373557427966050304": "Costco",
     "1373557474375897101": "GameStop",
     "1373557386475733032": "Walmart",
-    "1445831682900099155": "Pokemon Center Info",
+    "1445831682900099155": {
+      "label": "Pokemon Center Info",
+      "destinations": ["main", "news"]
+    },
     "1499129729372913947": "Pokemon Center US",
     "1467211929637486694": "Pokemon Center Scraper",
     "1477529952986337342": "startups (test only)"

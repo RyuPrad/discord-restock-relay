@@ -12,7 +12,8 @@
         <div>
           <p class="eyebrow">DESKTOP CONTROL PANEL</p>
           <h1>Restock Relay</h1>
-          <p class="subtitle">Watch selected Discord channels and forward fresh restock alerts to your webhook.</p>
+          <p class="subtitle">Watch selected Discord channels and route fresh alerts to separate destination webhooks.</p>
+          <p id="buildInfo" class="build-info">Loading build information…</p>
         </div>
         <div id="statusPill" class="status stopped"><span></span><strong>Stopped</strong></div>
       </header>
@@ -35,13 +36,18 @@
           <button id="forgetAccount" class="button link-danger compact" type="button" disabled>Forget account</button>
         </label>
 
-        <label>
-          <span>Destination webhook URL</span>
-          <div class="input-row webhook-row">
-            <input id="webhookUrl" type="password" autocomplete="off" placeholder="https://discord.com/api/webhooks/..." />
-            <button id="setupWebhook" class="button accent compact" type="button">Setup</button>
+        <div class="destinations-setting">
+          <div class="field-heading">
+            <div><span>Destination webhooks</span><small>Add named destinations, then choose where each watched channel should go.</small></div>
+            <button id="setupWebhook" class="button accent compact" type="button">Create in Discord</button>
           </div>
-        </label>
+          <div class="destination-add-row">
+            <input id="destinationName" type="text" placeholder="Name, e.g. Pokemon" />
+            <input id="webhookUrl" type="password" autocomplete="off" placeholder="https://discord.com/api/webhooks/..." />
+            <button id="saveDestination" class="button secondary compact" type="button">Add / replace</button>
+          </div>
+          <div id="destinationSummary" class="destination-summary"></div>
+        </div>
 
         <div class="grid-two">
           <label><span>Destination sender</span><input id="brand" type="text" placeholder="Restock Relay" /></label>
@@ -59,8 +65,8 @@
           <div id="channelSummary" class="channel-summary"></div>
           <details class="manual-channels">
             <summary>Advanced: enter channel IDs manually</summary>
-            <textarea id="channels" rows="5" spellcheck="false" placeholder="123456789012345678 | GPU Restocks&#10;987654321098765432 | Console Alerts"></textarea>
-            <small>One per line: channel ID, then an optional label separated by <code>|</code>.</small>
+            <textarea id="channels" rows="5" spellcheck="false" placeholder="123456789012345678 | Pokemon Center | Pokemon&#10;987654321098765432 | One Piece | One Piece"></textarea>
+            <small>One per line: channel ID <code>|</code> label <code>|</code> comma-separated destination names. Leave destinations blank to send to all.</small>
           </details>
         </div>
 
@@ -82,7 +88,10 @@
       <section class="card logs-card">
         <div class="section-title">
           <div><h2>Activity</h2><p>Live connection and forwarding logs.</p></div>
-          <button id="clearLogs" class="button ghost" type="button">Clear</button>
+          <div class="log-actions">
+            <button id="exportDiagnostics" class="button secondary compact" type="button">Export diagnostics</button>
+            <button id="clearLogs" class="button ghost" type="button">Clear</button>
+          </div>
         </div>
         <div id="logs" class="logs" role="log" aria-live="polite"><div class="empty">No activity yet.</div></div>
       </section>
@@ -92,7 +101,7 @@
 
     <!-- Webhook setup modal -->
     <div id="webhookModal" class="modal-overlay" hidden>
-      <div class="modal">
+      <div class="modal webhook-modal">
         <div class="modal-head">
           <div class="modal-title-row">
             <h2>Set up webhook</h2>
@@ -108,6 +117,19 @@
           <p>You must also be able to view the destination text or announcement channel. An existing webhook URL can still be pasted manually.</p>
         </div>
 
+        <section class="existing-webhooks-section">
+          <div class="selected-heading">
+            <div>
+              <strong>Existing manageable webhooks</strong>
+              <small>Loaded directly from Discord, so this works even after local settings are lost.</small>
+            </div>
+            <button id="refreshWebhooks" class="button ghost compact" type="button">Refresh</button>
+          </div>
+          <div id="existingWebhookList" class="existing-webhook-list">
+            <div class="empty">Loading webhooks from Discord…</div>
+          </div>
+        </section>
+
         <div id="webhookStep1" class="modal-step">
           <label><span>Pick a server</span>
             <select id="guildSelect"><option value="">Loading servers…</option></select>
@@ -116,6 +138,9 @@
         </div>
 
         <div id="webhookStep2" class="modal-step" hidden>
+          <label><span>Destination name</span>
+            <input id="webhookDestinationName" type="text" placeholder="Pokemon, One Piece, Wild Rift…" />
+          </label>
           <label><span>Pick a channel</span>
             <select id="channelSelect"><option value="">Select a channel…</option></select>
           </label>
@@ -182,6 +207,11 @@
           </label>
           <button id="addWatchChannel" class="button primary" type="button" disabled>Add channel</button>
         </div>
+
+        <label><span>Send this source to</span>
+          <select id="watchChannelDestinations" multiple size="4"></select>
+          <small>Select one or more destinations. Select none to send this source to every destination.</small>
+        </label>
 
         <div class="selected-heading">
           <strong>Selected channels</strong>

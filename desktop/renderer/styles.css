@@ -14,6 +14,7 @@ header { display: flex; justify-content: space-between; align-items: flex-start;
 h1 { margin: 0; font-size: 36px; letter-spacing: -.04em; }
 h2 { margin: 0; font-size: 18px; }
 .subtitle, .section-title p { color: #94a3b8; margin: 7px 0 0; }
+.build-info { color: #64748b; margin: 7px 0 0; font: 11px/1.4 "Cascadia Code", Consolas, monospace; }
 .status { display: flex; align-items: center; gap: 9px; border: 1px solid #334155; border-radius: 999px; padding: 9px 14px; background: rgba(15, 23, 42, .75); }
 .status span { width: 9px; height: 9px; border-radius: 50%; background: #64748b; box-shadow: 0 0 0 4px rgba(100,116,139,.14); }
 .status.running { border-color: rgba(34,197,94,.45); color: #86efac; }
@@ -33,6 +34,11 @@ code { color: #93c5fd; }
 .input-row { display: grid; grid-template-columns: 1fr auto; gap: 9px; }
 .input-row.token-row { grid-template-columns: minmax(0, 1fr) auto auto auto; }
 .input-row.webhook-row { grid-template-columns: minmax(0, 1fr) auto; }
+.destinations-setting { margin-bottom: 18px; }
+.destination-add-row { display: grid; grid-template-columns: 180px minmax(0, 1fr) auto; gap: 9px; margin-bottom: 10px; }
+.destination-summary { display: grid; gap: 8px; padding: 10px; min-height: 58px; border: 1px solid #263449; border-radius: 10px; background: rgba(8,16,30,.6); }
+.destination-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 11px; border: 1px solid #263449; border-radius: 8px; background: #0b1423; }
+.destination-row strong { font-size: 13px; }
 .grid-two { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 .channels-setting { margin-bottom: 18px; }
 .field-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 10px; }
@@ -73,6 +79,7 @@ code { color: #93c5fd; }
 .message.error { background: rgba(239,68,68,.12); color: #fca5a5; border: 1px solid rgba(239,68,68,.3); }
 .logs-card { margin-top: 18px; padding: 20px 22px 22px; }
 .logs-card .section-title { margin-bottom: 14px; }
+.log-actions { display: flex; gap: 9px; align-items: center; }
 .logs { height: 220px; overflow: auto; border: 1px solid #263449; border-radius: 10px; background: #050a12; padding: 12px; font: 12px/1.55 "Cascadia Code", Consolas, monospace; }
 .log-line { display: grid; grid-template-columns: 76px 1fr; gap: 9px; padding: 2px 0; color: #cbd5e1; }
 .log-line time { color: #64748b; }
@@ -87,6 +94,7 @@ code { color: #93c5fd; }
 .modal-step[hidden] { display: none !important; }
 .token-status[hidden] { display: none !important; }
 .modal { width: min(460px, calc(100% - 40px)); background: #0f172a; border: 1px solid #334155; border-radius: 14px; box-shadow: 0 25px 60px rgba(0,0,0,.5); padding: 22px 24px; }
+.webhook-modal { width: min(760px, calc(100% - 40px)); max-height: calc(100vh - 48px); overflow: auto; }
 .modal-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
 .modal-head h2 { margin: 0; }
 .modal-title-row { display: flex; align-items: center; gap: 9px; }
@@ -122,10 +130,21 @@ select:focus { border-color: #3b82f6; box-shadow: 0 0 0 3px rgba(59,130,246,.16)
 .watch-channel-list { max-height: 270px; overflow: auto; display: grid; gap: 8px; padding: 4px; border: 1px solid #263449; border-radius: 10px; background: #050a12; }
 .watch-channel-list > .channel-empty { padding: 18px 12px; }
 .channel-remove { flex: 0 0 auto; }
+.existing-webhooks-section { margin: 0 0 20px; padding: 14px; border: 1px solid #263449; border-radius: 10px; background: rgba(8,16,30,.6); }
+.existing-webhooks-section .selected-heading { align-items: flex-start; }
+.existing-webhooks-section .selected-heading small { margin-top: 3px; }
+.existing-webhook-list { max-height: 260px; overflow: auto; display: grid; gap: 8px; }
+.existing-webhook-list > .empty { padding: 18px 10px; text-align: center; }
+.existing-webhook-row { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding: 10px 11px; border: 1px solid #263449; border-radius: 8px; background: #0b1423; }
+.existing-webhook-row strong { display: block; font-size: 13px; }
+.existing-webhook-row small { margin: 3px 0 0; }
+.existing-webhook-meta { min-width: 0; }
+.existing-webhook-meta strong, .existing-webhook-meta small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 760px) {
   .grid-two { grid-template-columns: 1fr; gap: 0; }
   .input-row.token-row { grid-template-columns: minmax(0, 1fr) auto auto; }
   .input-row.token-row #toggleToken { grid-column: 3; }
   .field-heading { align-items: stretch; flex-direction: column; }
   .channel-add-row { grid-template-columns: 1fr; }
+  .destination-add-row { grid-template-columns: 1fr; }
 }

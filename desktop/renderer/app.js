@@ -1,6 +1,6 @@
 const $ = (id) => document.getElementById(id);
 const fields = {
-  token: $("token"), webhookUrl: $("webhookUrl"), brand: $("brand"),
+  token: $("token"), webhookUrl: $("webhookUrl"), destinationName: $("destinationName"), brand: $("brand"),
   dedupSeconds: $("dedupSeconds"), channels: $("channels"), inStockOnly: $("inStockOnly"),
 };
 
@@ -11,12 +11,26 @@ let credentials = {
   webhookAvailable: false,
   tokenSessionOnly: false,
   webhookSessionOnly: false,
+  destinationNames: [],
   account: null,
 };
 let selectedTestMessageId = null;
 
+function channelDetails(value, id) {
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    return {
+      label: String(value.label || value.name || `Channel ${id.slice(-4)}`),
+      destinations: Array.isArray(value.destinations) ? value.destinations.map(String) : [],
+    };
+  }
+  return { label: String(value || `Channel ${id.slice(-4)}`), destinations: [] };
+}
+
 function channelsToText(channels = {}) {
-  return Object.entries(channels).map(([id, label]) => `${id} | ${label || "Channel"}`).join("\n");
+  return Object.entries(channels).map(([id, value]) => {
+    const channel = channelDetails(value, id);
+    return `${id} | ${channel.label}${channel.destinations.length ? ` | ${channel.destinations.join(", ")}` : ""}`;
+  }).join("\n");
 }
 
 function textToChannels(text) {
@@ -25,10 +39,14 @@ function textToChannels(text) {
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
     if (!line) continue;
-    const [idPart, ...labelParts] = line.split("|");
+    const [idPart, labelPart = "", ...destinationParts] = line.split("|");
     const id = idPart.trim();
     if (!/^\d{10,25}$/.test(id)) { bad.push(line); continue; }
-    channels[id] = labelParts.join("|").trim() || `Channel ${id.slice(-4)}`;
+    const label = labelPart.trim() || `Channel ${id.slice(-4)}`;
+    const destinations = destinationParts.join("|").split(",").map((item) => item.trim()).filter(Boolean);
+    const unknown = destinations.filter((name) => !credentials.destinationNames.includes(name));
+    if (unknown.length) { bad.push(`${line} (unknown: ${unknown.join(", ")})`); continue; }
+    channels[id] = destinations.length ? { label, destinations } : label;
   }
   if (bad.length) throw new Error(`Invalid channel line(s):\n${bad.join("\n")}`);
   return channels;
@@ -36,14 +54,12 @@ function textToChannels(text) {
 
 function formSettings() {
   const token = fields.token.value.trim();
-  const webhookUrl = fields.webhookUrl.value.trim();
   return {
     brand: fields.brand.value.trim() || "Restock Relay",
     dedupSeconds: Number(fields.dedupSeconds.value || 3600),
     channels: textToChannels(fields.channels.value),
     inStockOnly: fields.inStockOnly.checked,
     ...(token ? { token } : {}),
-    ...(webhookUrl ? { webhookUrl } : {}),
   };
 }
 
@@ -70,16 +86,19 @@ function applyCredentialState(result = {}) {
     webhookAvailable: Boolean(result.webhookAvailable),
     tokenSessionOnly: Boolean(result.tokenSessionOnly),
     webhookSessionOnly: Boolean(result.webhookSessionOnly),
+    destinationNames: Array.isArray(result.destinationNames)
+      ? result.destinationNames.map(String)
+      : credentials.destinationNames,
     account: result.account || null,
   };
   fields.token.value = "";
   fields.webhookUrl.value = "";
+  fields.destinationName.value = "";
   fields.token.placeholder = credentials.tokenSessionOnly
     ? "Available for this session"
     : credentials.tokenSaved ? "Saved securely" : "Paste token or click Login";
-  fields.webhookUrl.placeholder = credentials.webhookSessionOnly
-    ? "Available for this session"
-    : credentials.webhookSaved ? "Saved securely" : "https://discord.com/api/webhooks/...";
+  fields.webhookUrl.placeholder = "https://discord.com/api/webhooks/...";
+  renderDestinations();
   $("forgetAccount").disabled = !credentials.tokenSaved && !credentials.tokenAvailable;
   if (credentials.account?.username && credentials.tokenAvailable) {
     setTokenStatus(`✓ Account available: ${credentials.account.username}`, "success");
@@ -93,6 +112,7 @@ function applyCredentialState(result = {}) {
 
 function fillForm(result) {
   const config = result.config || {};
+  $("buildInfo").textContent = `Version ${result.appVersion || "unknown"} • Build ${result.buildId || "unknown"}`;
   fields.brand.value = config.brand || "Restock Relay";
   fields.dedupSeconds.value = config.dedupSeconds ?? 3600;
   fields.channels.value = channelsToText(config.channels);
@@ -105,6 +125,47 @@ function fillForm(result) {
 function currentChannels() { return textToChannels(fields.channels.value); }
 function setChannels(channels) { fields.channels.value = channelsToText(channels); refreshChannelSummary(); }
 
+function renderDestinations() {
+  const container = $("destinationSummary");
+  container.innerHTML = "";
+  if (!credentials.destinationNames.length) {
+    container.innerHTML = '<div class="empty channel-empty">No destinations added yet.</div>';
+    return;
+  }
+  for (const destination of credentials.destinationNames) {
+    const row = document.createElement("div");
+    row.className = "destination-row";
+    const name = document.createElement("strong");
+    name.textContent = destination;
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "button ghost compact destination-remove";
+    remove.textContent = "Remove";
+    remove.addEventListener("click", () => guarded(async () => {
+      const result = await window.relayApp.removeDestination(destination);
+      if (!result.ok) throw new Error(result.reason || "Could not remove destination.");
+      if (result.config?.channels) fields.channels.value = channelsToText(result.config.channels);
+      applyCredentialState(result);
+      refreshChannelSummary();
+      showMessage(`Destination '${destination}' removed.`);
+    }));
+    row.append(name, remove);
+    container.append(row);
+  }
+}
+
+function fillDestinationSelect(selected = []) {
+  const select = $("watchChannelDestinations");
+  select.innerHTML = "";
+  for (const name of credentials.destinationNames) {
+    const option = document.createElement("option");
+    option.value = name;
+    option.textContent = name;
+    option.selected = selected.includes(name);
+    select.append(option);
+  }
+}
+
 function renderChannelRows(container, channels, removable = false) {
   container.innerHTML = "";
   const entries = Object.entries(channels);
@@ -112,14 +173,15 @@ function renderChannelRows(container, channels, removable = false) {
     container.innerHTML = '<div class="empty channel-empty">No channels selected yet.</div>';
     return;
   }
-  for (const [id, label] of entries) {
+  for (const [id, value] of entries) {
+    const channel = channelDetails(value, id);
     const row = document.createElement("div");
     row.className = "channel-row";
     const text = document.createElement("div");
     const name = document.createElement("strong");
-    name.textContent = label || `Channel ${id.slice(-4)}`;
+    name.textContent = channel.label;
     const channelId = document.createElement("small");
-    channelId.textContent = id;
+    channelId.textContent = `${id} • ${channel.destinations.length ? channel.destinations.join(", ") : "all destinations"}`;
     text.append(name, channelId);
     row.append(text);
     if (removable) {
@@ -163,6 +225,8 @@ function setRunning(running, gateway = null) {
   $("verifyToken").disabled = active;
   $("setupWebhook").disabled = active;
   $("manageChannels").disabled = active;
+  $("saveDestination").disabled = active;
+  document.querySelectorAll(".destination-remove").forEach((button) => { button.disabled = active; });
   for (const input of Object.values(fields)) input.disabled = active;
   if (state === "fatal" && gateway?.reason) showMessage(gateway.reason, "error");
 }
@@ -285,8 +349,24 @@ $("stop").addEventListener("click", () => guarded(async () => {
 }));
 
 $("openFolder").addEventListener("click", () => window.relayApp.openConfigFolder());
+$("exportDiagnostics").addEventListener("click", () => guarded(async () => {
+  const result = await window.relayApp.exportDiagnostics();
+  if (!result.ok) throw new Error(result.reason || "Could not export diagnostics.");
+  if (!result.cancelled) showMessage(`Diagnostics exported to:\n${result.path}`);
+}));
 $("clearLogs").addEventListener("click", () => { $("logs").innerHTML = '<div class="empty">No activity yet.</div>'; });
 fields.channels.addEventListener("input", refreshChannelSummary);
+
+$("saveDestination").addEventListener("click", () => guarded(async () => {
+  const name = fields.destinationName.value.trim();
+  const url = fields.webhookUrl.value.trim();
+  if (!name) throw new Error("Enter a destination name, such as Pokemon or One Piece.");
+  if (!url) throw new Error("Paste a Discord destination webhook URL.");
+  const result = await window.relayApp.saveDestination(name, url);
+  if (!result.ok) throw new Error(result.reason || "Could not save destination.");
+  applyCredentialState(result);
+  showMessage(`Destination '${name}' saved securely.`);
+}));
 
 function closeChannelModal() { $("channelModal").hidden = true; }
 
@@ -299,6 +379,7 @@ async function openChannelModal() {
   fillSelect($("watchChannelSelect"), [], "Select a server first…");
   $("watchChannelSelect").disabled = true;
   $("watchChannelLabel").value = "";
+  fillDestinationSelect();
   $("addWatchChannel").disabled = true;
   $("channelModal").hidden = false;
   const result = await window.relayApp.listGuilds();
@@ -330,7 +411,10 @@ $("watchGuildSelect").addEventListener("change", () => guarded(async () => {
 
 $("watchChannelSelect").addEventListener("change", () => {
   const option = $("watchChannelSelect").selectedOptions[0];
-  $("watchChannelLabel").value = option?.value ? option.textContent : "";
+  const existing = option?.value ? currentChannels()[option.value] : null;
+  const channel = channelDetails(existing, option?.value || "0000");
+  $("watchChannelLabel").value = option?.value ? (existing ? channel.label : option.textContent) : "";
+  fillDestinationSelect(existing ? channel.destinations : []);
   $("addWatchChannel").disabled = !option?.value;
 });
 
@@ -338,8 +422,9 @@ $("addWatchChannel").addEventListener("click", () => guarded(async () => {
   const channelId = $("watchChannelSelect").value;
   if (!channelId) throw new Error("Choose a channel first.");
   const label = $("watchChannelLabel").value.trim() || $("watchChannelSelect").selectedOptions[0]?.textContent || `Channel ${channelId.slice(-4)}`;
+  const destinations = [...$("watchChannelDestinations").selectedOptions].map((option) => option.value);
   const channels = currentChannels();
-  channels[channelId] = label;
+  channels[channelId] = destinations.length ? { label, destinations } : label;
   setChannels(channels);
   renderChannelRows($("watchChannelList"), channels, true);
   $("selectedChannelCount").textContent = `${Object.keys(channels).length} selected`;
@@ -362,10 +447,11 @@ function populateTestChannels() {
   const channels = currentChannels();
   const select = $("testChannelSelect");
   select.innerHTML = "";
-  for (const [id, label] of Object.entries(channels)) {
+  for (const [id, value] of Object.entries(channels)) {
+    const channel = channelDetails(value, id);
     const option = document.createElement("option");
     option.value = id;
-    option.textContent = `${label} (${id})`;
+    option.textContent = `${channel.label} (${id})`;
     select.append(option);
   }
   return Object.keys(channels).length;
@@ -457,13 +543,84 @@ async function openWebhookModal() {
   $("webhookHelp").setAttribute("aria-expanded", "false");
   $("webhookStep1").hidden = false;
   $("webhookStep2").hidden = true;
+  $("webhookDestinationName").value = "";
   fillSelect($("guildSelect"), [], "Loading servers…");
-  const result = await window.relayApp.listWebhookGuilds();
+  $("existingWebhookList").innerHTML = '<div class="empty">Loading webhooks from Discord…</div>';
+  const [result] = await Promise.all([
+    window.relayApp.listWebhookGuilds(),
+    loadAllWebhooks(),
+  ]);
   if (!result.ok) throw new Error(result.reason || "Could not load eligible Discord servers.");
   fillSelect($("guildSelect"), result.guilds, result.guilds.length ? "Select an eligible server…" : "No eligible servers found");
   $("eligibleGuildCount").textContent = result.guilds.length
     ? `${result.guilds.length} eligible server${result.guilds.length === 1 ? "" : "s"}`
     : "You need server ownership, Administrator, or Manage Webhooks permission.";
+}
+
+function webhookTypeLabel(type) {
+  return ({ 1: "Incoming", 2: "Channel follower", 3: "Application" })[type] || "Webhook";
+}
+
+function renderExistingWebhooks(webhooks = [], warnings = []) {
+  const container = $("existingWebhookList");
+  container.innerHTML = "";
+  if (!webhooks.length) {
+    container.innerHTML = `<div class="empty">${warnings.length ? warnings.join(" ") : "No manageable webhooks were found in eligible servers."}</div>`;
+    return;
+  }
+  for (const webhook of webhooks) {
+    const row = document.createElement("div");
+    row.className = "existing-webhook-row";
+    const meta = document.createElement("div");
+    meta.className = "existing-webhook-meta";
+    const name = document.createElement("strong");
+    name.textContent = webhook.name || "Unnamed webhook";
+    const location = document.createElement("small");
+    const channel = webhook.channelName ? `#${webhook.channelName}` : `channel ${webhook.channelId || "unknown"}`;
+    location.textContent = `${webhook.guildName} • ${channel} • ${webhookTypeLabel(webhook.type)}`;
+    const id = document.createElement("small");
+    id.textContent = `Webhook ID: ${webhook.id}`;
+    meta.append(name, location, id);
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "button danger compact";
+    remove.textContent = "Delete from Discord";
+    remove.addEventListener("click", () => guarded(async () => {
+      const confirmed = window.confirm(`Permanently delete '${webhook.name || "this webhook"}' from ${webhook.guildName}? This cannot be undone.`);
+      if (!confirmed) return;
+      remove.disabled = true;
+      remove.textContent = "Deleting…";
+      const result = await window.relayApp.deleteWebhook(webhook.id);
+      if (!result.ok) throw new Error(result.reason || "Could not delete webhook.");
+      if (result.config?.channels) fields.channels.value = channelsToText(result.config.channels);
+      applyCredentialState(result);
+      refreshChannelSummary();
+      await loadAllWebhooks();
+      const local = result.removedDestinationNames?.length
+        ? ` Local destination${result.removedDestinationNames.length === 1 ? "" : "s"} removed: ${result.removedDestinationNames.join(", ")}.`
+        : "";
+      showMessage(`Webhook deleted from Discord.${local}`);
+    }));
+    row.append(meta, remove);
+    container.append(row);
+  }
+  if (warnings.length) {
+    const warning = document.createElement("div");
+    warning.className = "channel-parse-error";
+    warning.textContent = warnings.join("\n");
+    container.prepend(warning);
+  }
+}
+
+async function loadAllWebhooks() {
+  $("refreshWebhooks").disabled = true;
+  try {
+    const result = await window.relayApp.listAllWebhooks();
+    if (!result.ok) throw new Error(result.reason || "Could not list available webhooks.");
+    renderExistingWebhooks(result.webhooks, result.warnings);
+  } finally {
+    $("refreshWebhooks").disabled = false;
+  }
 }
 
 function closeWebhookModal() { $("webhookModal").hidden = true; }
@@ -474,6 +631,7 @@ $("webhookHelp").addEventListener("click", () => {
   $("webhookHelp").setAttribute("aria-expanded", String(!panel.hidden));
 });
 $("setupWebhook").addEventListener("click", () => guarded(openWebhookModal));
+$("refreshWebhooks").addEventListener("click", () => guarded(loadAllWebhooks));
 $("webhookClose").addEventListener("click", closeWebhookModal);
 $("webhookModal").addEventListener("click", (event) => { if (event.target === $("webhookModal")) closeWebhookModal(); });
 $("webhookBack").addEventListener("click", () => { $("webhookStep1").hidden = false; $("webhookStep2").hidden = true; });
@@ -492,10 +650,12 @@ $("channelSelect").addEventListener("change", () => { $("webhookCreateBtn").disa
 $("webhookCreateBtn").addEventListener("click", () => guarded(async () => {
   const channelId = $("channelSelect").value;
   if (!channelId) return;
+  const destinationName = $("webhookDestinationName").value.trim();
+  if (!destinationName) throw new Error("Enter a destination name before creating the webhook.");
   $("webhookCreateBtn").disabled = true;
   $("webhookCreateBtn").textContent = "Creating…";
   try {
-    const result = await window.relayApp.createWebhook(channelId, fields.brand.value.trim() || "Restock Relay");
+    const result = await window.relayApp.createWebhook(channelId, fields.brand.value.trim() || "Restock Relay", destinationName);
     if (!result.ok) throw new Error(result.reason || "Could not create webhook.");
     applyCredentialState(result);
     closeWebhookModal();

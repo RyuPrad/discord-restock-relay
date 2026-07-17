@@ -174,6 +174,27 @@ export function createDiscordApi(dependencies = {}) {
     });
   }
 
+  async function listGuildWebhooks(token, guildId) {
+    const data = await apiCall(token, `/guilds/${guildId}/webhooks`);
+    return (data || []).map((webhook) => ({
+      id: webhook.id,
+      name: webhook.name || "Unnamed webhook",
+      guildId: webhook.guild_id || guildId,
+      channelId: webhook.channel_id || null,
+      type: webhook.type,
+      applicationId: webhook.application_id || null,
+      createdBy: webhook.user ? {
+        id: webhook.user.id,
+        username: webhook.user.global_name || webhook.user.username || "Unknown",
+      } : null,
+    }));
+  }
+
+  async function deleteWebhook(token, webhookId) {
+    await apiCall(token, `/webhooks/${webhookId}`, { method: "DELETE" });
+    return true;
+  }
+
   return {
     apiCall,
     verifyToken,
@@ -183,6 +204,8 @@ export function createDiscordApi(dependencies = {}) {
     listRecentMessages,
     createWebhook,
     listWebhooks,
+    listGuildWebhooks,
+    deleteWebhook,
   };
 }
 
@@ -195,3 +218,5 @@ export const listChannels = defaultApi.listChannels;
 export const listRecentMessages = defaultApi.listRecentMessages;
 export const createWebhook = defaultApi.createWebhook;
 export const listWebhooks = defaultApi.listWebhooks;
+export const listGuildWebhooks = defaultApi.listGuildWebhooks;
+export const deleteWebhook = defaultApi.deleteWebhook;

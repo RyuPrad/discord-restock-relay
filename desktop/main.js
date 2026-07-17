@@ -1,10 +1,17 @@
-import { app, BrowserWindow, ipcMain, safeStorage, shell, session } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, safeStorage, shell, session } from "electron";
+import { writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { startRelay, validateConfig } from "../src/relay.js";
+import {
+  channelSourceLabel,
+  resolveChannelDestinations,
+  startRelay,
+  validateConfig,
+} from "../src/relay.js";
 import { parseMessage } from "../src/parse.js";
 import { postSourceMessage } from "../src/webhook.js";
 import { createDesktopConfigStore } from "../src/desktop-config.js";
+import { createDiagnosticsRecorder } from "../src/diagnostics.js";
 import { RecentMessageCache } from "../src/recent-message-cache.js";
 import { redact, safeError } from "../src/redact.js";
 import {
@@ -13,6 +20,8 @@ import {
   listWebhookGuilds,
   listChannels,
   createWebhook,
+  deleteWebhook,
+  listGuildWebhooks,
   listWebhooks,
   listRecentMessages,
 } from "../src/discord-api.js";
@@ -20,7 +29,16 @@ import {
 const here = dirname(fileURLToPath(import.meta.url));
 const LOGIN_PARTITION = "discord-login";
 const HISTORY_LIMIT = 25;
+const BUILD_ID = "webhook-relay-v2-diagnostics";
 const recentMessages = new RecentMessageCache({ maxEntries: 100, maxAgeMs: 5 * 60_000 });
+const diagnostics = createDiagnosticsRecorder({
+  name: "Restock Relay",
+  version: app.getVersion(),
+  buildId: BUILD_ID,
+  platform: process.platform,
+  arch: process.arch,
+  packaged: app.isPackaged,
+});
 
 let windowRef = null;
 let loginWindow = null;
@@ -54,7 +72,9 @@ function send(channel, payload) {
 function logger() {
   const emit = (level) => (...parts) => {
     const text = redact(parts.map((part) => part instanceof Error ? part.message : String(part)).join(" "));
-    send("relay:log", { level, text, timestamp: new Date().toISOString() });
+    const entry = { level, text, timestamp: new Date().toISOString() };
+    diagnostics.addLog(entry);
+    send("relay:log", entry);
     const method = level === "warn" ? "warn" : level === "error" ? "error" : "log";
     console[method](text);
   };
@@ -254,7 +274,47 @@ function openDiscordLogin() {
 
 ipcMain.handle("config:load", async () => {
   const store = await ensureConfigStore();
-  return { ...store.getPublicConfig(), path: configPath() };
+  return {
+    ...store.getPublicConfig(),
+    path: configPath(),
+    appVersion: app.getVersion(),
+    buildId: BUILD_ID,
+  };
+});
+
+ipcMain.handle("diagnostics:export", async () => {
+  try {
+    const store = await ensureConfigStore();
+    const publicConfig = store.getPublicConfig();
+    const channels = Object.entries(publicConfig.config?.channels || {}).map(([id, value]) => ({
+      channelIdSuffix: String(id).slice(-4),
+      sourceLabel: channelSourceLabel(value, id),
+      destinationNames: value && typeof value === "object" && Array.isArray(value.destinations)
+        ? value.destinations.map(String)
+        : [],
+    }));
+    const bundle = diagnostics.snapshot({
+      relay: { running: Boolean(runningRelay) },
+      configuration: {
+        watchedChannelCount: channels.length,
+        channels,
+        destinationNames: publicConfig.destinationNames || [],
+        inStockOnly: publicConfig.config?.inStockOnly !== false,
+        dedupSeconds: publicConfig.config?.dedupSeconds ?? 3600,
+      },
+    });
+    const defaultName = `Restock Relay diagnostics v${app.getVersion()} ${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
+    const selection = await dialog.showSaveDialog(windowRef, {
+      title: "Export Restock Relay diagnostics",
+      defaultPath: join(app.getPath("desktop"), defaultName),
+      filters: [{ name: "JSON diagnostics", extensions: ["json"] }],
+    });
+    if (selection.canceled || !selection.filePath) return { ok: true, cancelled: true };
+    await writeFile(selection.filePath, JSON.stringify(bundle, null, 2), "utf8");
+    return { ok: true, path: selection.filePath };
+  } catch (error) {
+    return safeFailure(error, "Could not export diagnostics.");
+  }
 });
 
 ipcMain.handle("config:save", async (_event, input) => {
@@ -264,7 +324,6 @@ ipcMain.handle("config:save", async (_event, input) => {
       ...store.getFullConfig(),
       ...input,
       token: String(input?.token || "").trim() || store.getFullConfig().token,
-      webhookUrl: String(input?.webhookUrl || "").trim() || store.getFullConfig().webhookUrl,
     };
     const { config, errors } = validateConfig(candidate);
     if (errors.length) return { ok: false, reason: errors.join("\n") };
@@ -274,7 +333,6 @@ ipcMain.handle("config:save", async (_event, input) => {
       dedupSeconds: config.dedupSeconds,
       brand: config.brand,
       ...(String(input?.token || "").trim() ? { token: String(input.token).trim() } : {}),
-      ...(String(input?.webhookUrl || "").trim() ? { webhookUrl: String(input.webhookUrl).trim() } : {}),
     });
     return { ok: true, ...result, path: configPath() };
   } catch (error) {
@@ -350,15 +408,38 @@ ipcMain.handle("webhook:list-channels", async (_event, guildId) => {
   catch (error) { return safeFailure(error, "Could not load Discord channels."); }
 });
 
-ipcMain.handle("webhook:create", async (_event, channelId, name) => {
+ipcMain.handle("webhook:create", async (_event, channelId, name, destinationName) => {
   try {
     const webhook = await withToken((token) => createWebhook(token, channelId, name || "Restock Relay"));
     const store = await ensureConfigStore();
-    const stored = await store.setWebhookUrl(webhook.url);
+    const stored = await store.setDestination(destinationName || webhook.name || "destination", webhook.url);
     return { ok: true, webhook: { id: webhook.id, name: webhook.name }, ...stored };
   } catch (error) {
     if (error?.status === 403) return { ok: false, reason: "You need 'Manage Webhooks' permission in that server." };
     return safeFailure(error, "Could not create the webhook.");
+  }
+});
+
+ipcMain.handle("destination:set", async (_event, name, url) => {
+  try {
+    const store = await ensureConfigStore();
+    const candidate = { ...store.getFullConfig(), destinations: { ...store.getFullConfig().destinations, [String(name || "").trim()]: String(url || "").trim() } };
+    const { errors } = validateConfig(candidate);
+    const destinationError = errors.find((error) => error.startsWith("Destination"));
+    if (destinationError) return { ok: false, reason: destinationError };
+    return { ok: true, ...(await store.setDestination(name, url)) };
+  } catch (error) {
+    return safeFailure(error, "Could not save destination webhook.");
+  }
+});
+
+ipcMain.handle("destination:remove", async (_event, name) => {
+  try {
+    const store = await ensureConfigStore();
+    const next = await store.removeDestination(name);
+    return { ok: true, ...next };
+  } catch (error) {
+    return safeFailure(error, "Could not remove destination webhook.");
   }
 });
 
@@ -368,6 +449,61 @@ ipcMain.handle("webhook:list-existing", async (_event, channelId) => {
     return { ok: true, webhooks: webhooks.map(({ id, name }) => ({ id, name })) };
   } catch (error) {
     return safeFailure(error, "Could not list webhooks.");
+  }
+});
+
+ipcMain.handle("webhook:list-all", async () => {
+  try {
+    const result = await withToken(async (token) => {
+      const guilds = await listWebhookGuilds(token);
+      const webhooks = [];
+      const warnings = [];
+      for (const guild of guilds) {
+        let guildWebhooks;
+        try {
+          guildWebhooks = await listGuildWebhooks(token, guild.id);
+        } catch (error) {
+          warnings.push(`Could not list webhooks in ${guild.name}.`);
+          continue;
+        }
+
+        let channelNames = new Map();
+        try {
+          const channels = await listChannels(token, guild.id);
+          channelNames = new Map(channels.map((channel) => [channel.id, channel.name]));
+        } catch {
+          // Channel IDs still make the webhook manageable when names cannot be loaded.
+        }
+
+        for (const webhook of guildWebhooks) {
+          webhooks.push({
+            ...webhook,
+            guildName: guild.name,
+            channelName: channelNames.get(webhook.channelId) || null,
+          });
+        }
+      }
+      webhooks.sort((a, b) => `${a.guildName}\n${a.channelName || ""}\n${a.name}`.localeCompare(`${b.guildName}\n${b.channelName || ""}\n${b.name}`));
+      return { guilds, webhooks, warnings };
+    });
+    return { ok: true, ...result };
+  } catch (error) {
+    return safeFailure(error, "Could not list available webhooks.");
+  }
+});
+
+ipcMain.handle("webhook:delete", async (_event, webhookId) => {
+  try {
+    const id = String(webhookId || "").trim();
+    if (!/^\d{10,25}$/.test(id)) return { ok: false, reason: "Invalid webhook ID." };
+    await withToken((token) => deleteWebhook(token, id));
+    const store = await ensureConfigStore();
+    const stored = await store.removeDestinationsByWebhookId(id);
+    return { ok: true, ...stored };
+  } catch (error) {
+    if (error?.status === 403) return { ok: false, reason: "Discord denied deletion. Manage Webhooks permission may have been removed." };
+    if (error?.status === 404) return { ok: false, reason: "That webhook no longer exists." };
+    return safeFailure(error, "Could not delete the webhook.");
   }
 });
 
@@ -421,12 +557,15 @@ ipcMain.handle("test:replay-message", async (_event, settings, channelId, messag
     const alert = parseMessage(message);
     if (!alert) return { ok: false, reason: "That message does not contain a relayable link or embed." };
 
-    const source = config.channels[channelId] || `Channel ${channelId.slice(-4)}`;
-    await postSourceMessage(config.webhookUrl, message, {
-      source,
-      brand: config.brand || "Restock Relay",
-      test: true,
-    });
+    const source = channelSourceLabel(config.channels[channelId], channelId);
+    const destinations = resolveChannelDestinations(config, channelId);
+    for (const [, webhookUrl] of destinations) {
+      await postSourceMessage(webhookUrl, message, {
+        source,
+        brand: config.brand || "Restock Relay",
+        test: true,
+      });
+    }
     logger().log(`[test] replayed previous alert from ${source}: ${alert.title}`);
     return { ok: true, alert: { title: alert.title, url: alert.url } };
   } catch (error) {
@@ -443,7 +582,6 @@ ipcMain.handle("relay:start", async (_event, settings) => {
       ...existing,
       ...(settings || {}),
       token: String(settings?.token || "").trim() || existing.token,
-      webhookUrl: String(settings?.webhookUrl || "").trim() || existing.webhookUrl,
     };
     const { config, errors } = validateConfig(candidate);
     if (errors.length) return { running: false, error: errors.join("\n") };
@@ -458,7 +596,9 @@ ipcMain.handle("relay:start", async (_event, settings) => {
     };
     const saved = await store.setToken(config.token, identity);
 
-    const relay = await startRelay(config, logger());
+    const relay = await startRelay(config, logger(), {
+      onDiagnostic: (event) => diagnostics.addEvent(event),
+    });
     runningRelay = relay;
     attachRelayLifecycle(relay);
     send("relay:status", {
@@ -470,6 +610,11 @@ ipcMain.handle("relay:start", async (_event, settings) => {
       warning: saved.warning || null,
       tokenSaved: saved.tokenSaved,
       webhookSaved: saved.webhookSaved,
+      webhookAvailable: saved.webhookAvailable,
+      webhookSessionOnly: saved.webhookSessionOnly,
+      destinationNames: saved.destinationNames,
+      tokenAvailable: saved.tokenAvailable,
+      tokenSessionOnly: saved.tokenSessionOnly,
       account: saved.account,
     };
   } catch (error) {
@@ -513,6 +658,7 @@ if (hasSingleInstanceLock) {
       }
     }
     createWindow();
+    logger().log(`[desktop] Restock Relay v${app.getVersion()} (${BUILD_ID})`);
 
     app.on("activate", () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();

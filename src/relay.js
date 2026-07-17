@@ -14,25 +14,97 @@ export function cleanConfig(input = {}) {
   return clean;
 }
 
+const DISCORD_WEBHOOK_URL = /^https:\/\/(?:canary\.|ptb\.)?discord(?:app)?\.com\/api(?:\/v\d+)?\/webhooks\/\d+\/[^\s/?#]+/i;
+
+export function channelSourceLabel(value, channelId) {
+  if (typeof value === "string") return value || `Channel ${channelId.slice(-4)}`;
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    return String(value.label || value.name || value.source || `Channel ${channelId.slice(-4)}`);
+  }
+  return `Channel ${channelId.slice(-4)}`;
+}
+
+function routeReferences(value, explicitRoute) {
+  const raw = explicitRoute ?? (value && typeof value === "object" && !Array.isArray(value)
+    ? value.destinations ?? value.destination ?? value.webhooks ?? value.webhook
+    : null);
+  if (raw == null || raw === "") return [];
+  return (Array.isArray(raw) ? raw : [raw]).map((item) => String(item).trim()).filter(Boolean);
+}
+
+export function destinationWebhooks(config = {}) {
+  const destinations = new Map();
+  const add = (name, value) => {
+    const url = typeof value === "string" ? value : value?.url;
+    if (!url) return;
+    const key = String(name || `destination-${destinations.size + 1}`).trim();
+    if (![...destinations.values()].includes(String(url).trim())) {
+      destinations.set(key, String(url).trim());
+    }
+  };
+
+  if (config.webhookUrl) add("default", config.webhookUrl);
+  if (Array.isArray(config.webhookUrls)) {
+    config.webhookUrls.forEach((url, index) => add(`destination-${index + 1}`, url));
+  } else if (config.webhookUrls && typeof config.webhookUrls === "object") {
+    Object.entries(config.webhookUrls).forEach(([name, value]) => add(name, value));
+  }
+  if (config.destinations && typeof config.destinations === "object" && !Array.isArray(config.destinations)) {
+    Object.entries(config.destinations).forEach(([name, value]) => add(name, value));
+  }
+
+  return destinations;
+}
+
+export function resolveChannelDestinations(cfg, channelId, channelValue = cfg.channels?.[channelId]) {
+  const destinations = destinationWebhooks(cfg);
+  const references = routeReferences(channelValue, cfg.routes?.[channelId]);
+  if (!references.length) return [...destinations.entries()];
+
+  const selected = new Map();
+  for (const reference of references) {
+    if (destinations.has(reference)) {
+      selected.set(reference, destinations.get(reference));
+    } else if (DISCORD_WEBHOOK_URL.test(reference)) {
+      selected.set(`channel-${channelId}-${selected.size + 1}`, reference);
+    }
+  }
+  return [...selected.entries()];
+}
+
 export function validateConfig(input) {
   const cfg = cleanConfig(input);
   const errors = [];
+  const destinations = destinationWebhooks(cfg);
 
   if (!cfg.token || String(cfg.token).includes("PASTE_")) {
     errors.push("Discord token is required.");
   }
-  if (!cfg.webhookUrl || String(cfg.webhookUrl).includes("PASTE_")) {
-    errors.push("Webhook URL is required.");
-  } else if (!/^https:\/\/(?:canary\.|ptb\.)?discord(?:app)?\.com\/api\/webhooks\//i.test(cfg.webhookUrl)) {
-    errors.push("Webhook URL must be a Discord webhook URL.");
+  if (!destinations.size) {
+    errors.push("At least one destination webhook URL is required.");
+  } else {
+    for (const [name, url] of destinations) {
+      if (url.includes("PASTE_") || !DISCORD_WEBHOOK_URL.test(url)) {
+        errors.push(`Destination '${name}' must be a Discord webhook URL.`);
+      }
+    }
   }
   if (!cfg.channels || typeof cfg.channels !== "object" || Array.isArray(cfg.channels)) {
     errors.push("Channels must be an object mapping channel IDs to labels.");
   } else if (Object.keys(cfg.channels).length === 0) {
     errors.push("Add at least one channel ID.");
   } else {
-    for (const id of Object.keys(cfg.channels)) {
+    for (const [id, value] of Object.entries(cfg.channels)) {
       if (!/^\d{10,25}$/.test(id)) errors.push(`Invalid Discord channel ID: ${id}`);
+      if (typeof value !== "string" && (!value || typeof value !== "object" || Array.isArray(value))) {
+        errors.push(`Channel ${id} must be a label string or a routing object.`);
+        continue;
+      }
+      for (const reference of routeReferences(value, cfg.routes?.[id])) {
+        if (!destinations.has(reference) && !DISCORD_WEBHOOK_URL.test(reference)) {
+          errors.push(`Channel ${id} references unknown destination '${reference}'.`);
+        }
+      }
     }
   }
   if (cfg.dedupSeconds != null && (!Number.isFinite(Number(cfg.dedupSeconds)) || Number(cfg.dedupSeconds) < 0)) {
@@ -46,14 +118,25 @@ export async function startRelay(input, logger = console, dependencies = {}) {
   const { config: cfg, errors } = validateConfig(input);
   if (errors.length) throw new Error(errors.join("\n"));
 
-  registerSecrets(cfg.token, cfg.webhookUrl);
-  const safeLogger = createRedactingLogger(logger, [cfg.token, cfg.webhookUrl]);
+  const destinations = destinationWebhooks(cfg);
+  const destinationUrls = [...destinations.values()];
+  registerSecrets(cfg.token, ...destinationUrls);
+  const safeLogger = createRedactingLogger(logger, [cfg.token, ...destinationUrls]);
   const acquireLock = dependencies.acquireAccountLock || acquireAccountLock;
   const initializeDedup = dependencies.initDedup || initDedup;
   const flushDedup = dependencies.flushNow || flushNow;
   const gatewayFactory = dependencies.connectGateway || connectGateway;
   const sendWebhook = dependencies.postSourceMessage || postSourceMessage;
+  const onDiagnostic = typeof dependencies.onDiagnostic === "function" ? dependencies.onDiagnostic : () => {};
   const relayEvents = new EventEmitter();
+
+  function diagnostic(type, fields = {}) {
+    try {
+      onDiagnostic({ timestamp: new Date().toISOString(), type, ...fields });
+    } catch {
+      // Diagnostics must never interrupt relay delivery.
+    }
+  }
 
   let lock = null;
   let gateway = null;
@@ -92,29 +175,45 @@ export async function startRelay(input, logger = console, dependencies = {}) {
 
     const watchedIds = new Set(Object.keys(cfg.channels));
     safeLogger.log(`[relay] watching ${watchedIds.size} channel(s)`);
+    diagnostic("relay-start", {
+      watchedChannelCount: watchedIds.size,
+      destinationCount: destinations.size,
+      inStockOnly: cfg.inStockOnly !== false,
+      dedupSeconds: Number(cfg.dedupSeconds ?? 3600),
+    });
     gateway = gatewayFactory(
       { token: cfg.token },
       { logger: safeLogger, ...(dependencies.gatewayDependencies || {}) },
     );
 
     async function handleMessage(channelId, msg) {
-      const source = cfg.channels[channelId] || "Unknown channel";
+      const channel = cfg.channels[channelId];
+      const source = channelSourceLabel(channel, channelId);
       const author = msg.author?.global_name || msg.author?.username || "Unknown author";
       safeLogger.log(`[relay] received ← ${source} from ${author}`);
 
-      if (msg.webhook_id) {
-        safeLogger.log(`[relay] skip (webhook message): ${source}`);
-        return;
-      }
+      const messageFacts = {
+        sourceLabel: source,
+        channelIdSuffix: String(channelId).slice(-4),
+        sourceMessageWebhook: Boolean(msg.webhook_id),
+        authorIsBot: Boolean(msg.author?.bot),
+        contentLength: typeof msg.content === "string" ? msg.content.length : 0,
+        embedCount: Array.isArray(msg.embeds) ? msg.embeds.length : 0,
+        componentCount: Array.isArray(msg.components) ? msg.components.length : 0,
+        attachmentCount: Array.isArray(msg.attachments) ? msg.attachments.length : 0,
+      };
+      diagnostic("message-received", messageFacts);
 
       const alert = parseMessage(msg);
       if (alert) {
         if (cfg.inStockOnly && alert.outOfStock) {
           safeLogger.log(`[relay] skip (OOS): ${alert.title}`);
+          diagnostic("message-skipped", { ...messageFacts, reason: "out-of-stock", parsedAlert: true });
           return;
         }
         if (isDuplicate(alert.url)) {
           safeLogger.log(`[relay] skip (dup): ${alert.title}`);
+          diagnostic("message-skipped", { ...messageFacts, reason: "duplicate", parsedAlert: true });
           return;
         }
         safeLogger.log(`[relay] forward → ${source}: ${alert.title} (${alert.url})`);
@@ -122,13 +221,28 @@ export async function startRelay(input, logger = console, dependencies = {}) {
         safeLogger.log(`[relay] forward → ${source}: plain message`);
       }
 
-      try {
-        await sendWebhook(cfg.webhookUrl, msg, {
-          source,
-          brand: cfg.brand || "Restock Relay",
-        });
-      } catch (error) {
-        safeLogger.error(`[relay] webhook failed: ${redact(error?.message || error)}`);
+      const routedDestinations = resolveChannelDestinations(cfg, channelId, channel);
+      diagnostic("message-forwarding", {
+        ...messageFacts,
+        parsedAlert: Boolean(alert),
+        destinationNames: routedDestinations.map(([name]) => name),
+      });
+      for (const [destinationName, webhookUrl] of routedDestinations) {
+        try {
+          await sendWebhook(webhookUrl, msg, {
+            source,
+            brand: cfg.brand || "Restock Relay",
+          });
+          safeLogger.log(`[relay] delivered → ${destinationName}`);
+          diagnostic("message-delivered", { ...messageFacts, destinationName });
+        } catch (error) {
+          safeLogger.error(`[relay] webhook '${destinationName}' failed: ${redact(error?.message || error)}`);
+          diagnostic("message-delivery-failed", {
+            ...messageFacts,
+            destinationName,
+            error: redact(error?.message || error),
+          });
+        }
       }
     }
 

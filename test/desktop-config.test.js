@@ -105,3 +105,52 @@ test("secure-storage fallback keeps new credentials in memory only and preserves
   assert.equal(disk.encryptedWebhookUrl, lockedWebhook);
   assert.doesNotMatch(JSON.stringify(disk), /session-token-value|session-webhook/);
 });
+
+test("stores multiple named destinations encrypted and exposes only their names", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "relay-config-test-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const filePath = join(directory, "config.json");
+  const store = createDesktopConfigStore({ filePath, safeStorage: fakeSafeStorage() });
+  await store.load();
+  await store.setDestination("Pokemon", "https://discord.com/api/webhooks/111111111/pokemon-secret");
+  await store.setDestination("One Piece", "https://discord.com/api/webhooks/222222222/one-piece-secret");
+
+  const publicConfig = store.getPublicConfig();
+  assert.deepEqual(publicConfig.destinationNames, ["Pokemon", "One Piece"]);
+  assert.equal(publicConfig.webhookAvailable, true);
+  assert.equal("destinations" in publicConfig.config, false);
+  assert.deepEqual(store.getFullConfig().destinations, {
+    Pokemon: "https://discord.com/api/webhooks/111111111/pokemon-secret",
+    "One Piece": "https://discord.com/api/webhooks/222222222/one-piece-secret",
+  });
+  assert.equal("webhookUrl" in store.getFullConfig(), false);
+
+  const disk = await readFile(filePath, "utf8");
+  assert.doesNotMatch(disk, /pokemon-secret|one-piece-secret/);
+  assert.match(disk, /encryptedDestinations/);
+
+  await store.removeDestination("Pokemon");
+  assert.deepEqual(store.getPublicConfig().destinationNames, ["One Piece"]);
+});
+
+test("deleting a Discord webhook removes matching local destinations and channel routes", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "relay-config-test-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const filePath = join(directory, "config.json");
+  const store = createDesktopConfigStore({ filePath, safeStorage: fakeSafeStorage() });
+  await store.load();
+  await store.setDestination("Pokemon", "https://discord.com/api/webhooks/111111111/pokemon-secret");
+  await store.setDestination("Other", "https://discord.com/api/webhooks/222222222/other-secret");
+  await store.saveSettings({
+    channels: {
+      "123456789012345678": { label: "Pokemon alerts", destinations: ["Pokemon", "Other"] },
+    },
+  });
+
+  const result = await store.removeDestinationsByWebhookId("111111111");
+  assert.deepEqual(result.removedDestinationNames, ["Pokemon"]);
+  assert.deepEqual(result.destinationNames, ["Other"]);
+  assert.deepEqual(result.config.channels, {
+    "123456789012345678": { label: "Pokemon alerts", destinations: ["Other"] },
+  });
+});

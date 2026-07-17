@@ -1,6 +1,6 @@
 # Discord Restock Relay
 
-Reads new messages from selected Discord channels and forwards relayable alerts to a Discord webhook. The relay never sends messages as the Discord user account; destination posts are made only through the configured webhook.
+Reads new messages from selected Discord channels and forwards relayable alerts to one or more Discord webhooks. Source messages created by Discord webhooks are supported. The relay never sends messages as the Discord user account; destination posts are made only through configured destination webhooks.
 
 > Discord user-account automation can violate Discord's Terms of Service and may lead to account action. This project does not impersonate an official client or add fingerprinting, build-number spoofing, official-client headers, or other detection-evasion behavior.
 
@@ -68,8 +68,11 @@ Use `RELAY_CONFIG_PATH` to load a configuration file from another location.
 | Key | Description |
 |---|---|
 | `token` | Discord user token used for Gateway and REST access. Required for CLI unless `RELAY_TOKEN` is set. |
-| `webhookUrl` | Destination Discord webhook. Required for CLI unless `RELAY_WEBHOOK_URL` is set. |
-| `channels` | Object mapping source channel IDs to friendly labels. At least one valid channel ID is required. |
+| `webhookUrl` | Legacy single destination Discord webhook. `RELAY_WEBHOOK_URL` overrides this value. |
+| `destinations` | Object mapping destination names to Discord webhook URLs (or objects containing a `url`). |
+| `webhookUrls` | Optional array of destination URLs, or an object mapping destination names to URLs. |
+| `channels` | Object mapping source channel IDs to labels or routing objects such as `{ "label": "Alerts", "destinations": ["main"] }`. Channels without an explicit route fan out to every configured destination. |
+| `routes` | Optional object mapping source channel IDs to a destination name, URL, or array of either. This overrides routing embedded in `channels`. |
 | `inStockOnly` | When `true`, skips alerts parsed as sold out, unavailable, or coming soon. |
 | `dedupSeconds` | Time window during which a previously forwarded URL is treated as a duplicate. |
 | `brand` | Editable destination sender name. The fixed attribution suffix remains appended. |
